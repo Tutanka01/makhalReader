@@ -1,9 +1,9 @@
-fastapi==0.162.0
-uvicorn[standard]==0.54.0
-httpx==0.28.1
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+httpx==0.29.0
 trafilatura==1.12.2
 readability-lxml==0.9
 beautifulsoup4==4.15.0
 bleach==6.4.0
 lxml==5.4.0
-pydantic==2.14.1
+pydantic==2.14.4
