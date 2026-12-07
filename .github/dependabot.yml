@@ -47,6 +47,7 @@ updates:
       - "/backend/poller"
       - "/backend/scorer"
       - "/frontend"
+      - "/k8s"
     schedule:
       interval: weekly
     groups:
@@ -56,4 +57,22 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "python"
+        update-types: ["version-update:semver-minor"]
+      # nginx odd minors (1.31, 1.33...) are the mainline branch: stay on the
+      # even stable branch and only take patches.
+      - dependency-name: "nginx"
+        update-types: ["version-update:semver-minor"]
+
+  # The `web` proxy image lives in docker-compose.yml, not in a Dockerfile.
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      docker-compose:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "nginx"
         update-types: ["version-update:semver-minor"]

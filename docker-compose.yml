@@ -86,7 +86,7 @@ services:
       start_period: 10s
 
   web:
-    image: nginx:1.30.4-alpine3.24
+    image: nginx:1.30.5-alpine3.24
     restart: unless-stopped
     logging: *default-logging
     container_name: makhal-reader-web
