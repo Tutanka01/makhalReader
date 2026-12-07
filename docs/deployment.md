@@ -75,7 +75,9 @@ Le proxy desactive le buffering pour `/api/`, ce qui est important pour SSE et l
 
 ## Images et execution
 
-Les images de base sont epinglees (`python:3.12.14-slim-bookworm`, `node:20.20.2-alpine3.23`, `nginx:1.30.4-alpine3.24`) et chaque contexte de build a son `.dockerignore`, pour que `.venv`, `node_modules`, `tests` et `.env` ne partent pas dans les images.
+Les images de base sont epinglees (`python:3.12.15-slim-bookworm`, `node:20.20.2-alpine3.23`, `nginx:1.30.5-alpine3.24`) et chaque contexte de build a son `.dockerignore`, pour que `.venv`, `node_modules`, `tests` et `.env` ne partent pas dans les images.
+
+Nginx reste sur la branche stable (mineure paire, `1.30.x`) pour le `frontend` comme pour le proxy `web` (`docker-compose.yml`, `k8s/60-web.yaml`) : garder les trois tags alignes. Dependabot ne propose que les patchs nginx ; passer a la stable suivante (`1.32.x`) est une montee de version deliberee.
 
 Les services backend tournent avec l'utilisateur non-root `app` (uid/gid 1000). L'entrypoint de `api` demarre en root uniquement pour corriger le proprietaire du volume `/data` existant, puis abandonne les privileges avec `setpriv` : les volumes crees par les anciennes images root continuent de fonctionner sans intervention manuelle.
 
