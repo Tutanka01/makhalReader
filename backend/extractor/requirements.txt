@@ -1,4 +1,4 @@
-fastapi==0.165.0
+fastapi==0.165.1
 uvicorn[standard]==0.55.0
 httpx==0.29.0
 trafilatura==1.12.2
