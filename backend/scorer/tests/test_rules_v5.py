@@ -10,16 +10,30 @@ from scorer import ScoreRequest, ScoreResult, apply_keyword_rules
 
 
 class ScoringV5RulesTest(unittest.TestCase):
-    def test_build_system_prompt_injects_custom_topics_and_instructions(self):
+    def test_default_prompt_is_neutral_and_has_no_hardcoded_persona(self):
+        prompt = build_system_prompt()
+        lower = prompt.lower()
+        self.assertNotIn("mohamad", lower)
+        self.assertNotIn("morocco", lower)
+        self.assertNotIn("ocp", lower)
+        self.assertIn("the reader", lower)
+
+    def test_build_system_prompt_injects_reader_identity_depth_and_topics(self):
         prompt = build_system_prompt({
-            "high_value_topics": ["Cilium BGP", "Rust kernel modules"],
+            "reader_name": "Maya",
+            "reader_role": "Product Designer",
+            "reading_depth": "curious",
+            "high_value_topics": ["Design systems", "Local-first architecture"],
             "low_value_topics": ["Crypto scams"],
-            "custom_instructions": "Prioritize production outage writeups.",
+            "custom_instructions": "Prioritize thoughtful essays and concrete case studies.",
         })
-        self.assertIn("Cilium BGP", prompt)
-        self.assertIn("Rust kernel modules", prompt)
+        self.assertIn("Maya", prompt)
+        self.assertIn("Product Designer", prompt)
+        self.assertIn("Broad curiosity", prompt)
+        self.assertIn("Design systems", prompt)
+        self.assertIn("Local-first architecture", prompt)
         self.assertIn("Crypto scams", prompt)
-        self.assertIn("Prioritize production outage writeups.", prompt)
+        self.assertIn("Prioritize thoughtful essays and concrete case studies.", prompt)
 
     def test_apply_keyword_rules_boost_and_mute(self):
         req = ScoreRequest(

@@ -57,12 +57,17 @@ from models import (
     InternalScoreFailure,
     InternalScoringClaimRequest,
     InternalScoreUpdate,
+    OnboardingCompleteOut,
+    OnboardingCompleteRequest,
     RelatedArticleOut,
     SaveUrlRequest,
     ScoringProfile,
+    StarterFeedItem,
+    StarterFeedPackOut,
     StatsOut,
     TagFrequency,
 )
+from profile_catalog import NEUTRAL_FALLBACK_FEEDS, STARTER_FEED_PACKS, STARTER_PACKS_BY_DOMAIN
 
 API_SECRET = os.getenv("API_SECRET", "changeme")
 EXTRACTOR_BASE = os.getenv("EXTRACTOR_BASE", "http://extractor:8001")
@@ -70,22 +75,17 @@ SCORER_BASE = os.getenv("SCORER_BASE", "http://scorer:8002")
 SAVED_FEED_URL = "makhal://saved-urls"
 SCORING_PROFILE_KEY = "scoring_profile"
 
+# Neutral unconfigured profile — no personal preferences are hardcoded in code.
+# On first login, the user configures their own interests via the onboarding flow.
 DEFAULT_SCORING_PROFILE = ScoringProfile(
-    high_value_topics=[
-        "eBPF, kernel observability, Linux internals, tracing, profiling, networking, runtime security",
-        "Kubernetes internals, CNI/CSI/ingress/scheduling/operators/GitOps, multi-cluster operations",
-        "OpenStack/private cloud, Ceph, Proxmox, OVS/OVN, identity, storage, networking",
-        "SRE, production incidents, postmortems, Prometheus, Grafana, OpenTelemetry, capacity planning",
-        "infrastructure security, IAM, supply chain, SIEM/logging, CVEs with practical mitigations",
-        "LLM infrastructure: inference serving, vLLM/Ollama/llama.cpp, GPUs, gateways, routing, observability, cost/security",
-        "practical AI engineering tooling: coding agents, browser/computer-use agents, IDE/CLI/GitHub automation, connectors/plugins",
-        "Morocco/Africa/OCP Digital/cloud sovereignty when tied to serious infrastructure, cybersecurity, or strategy",
-    ],
-    low_value_topics=[
-        "generic AI hype, prompt tips, chatbot productivity, AI influencer commentary",
-        "shallow DevOps listicles, beginner tutorials on known topics, vendor PR with no reusable detail",
-        "pure ML theory, data science, model training, frontend-only content, funding news without technical or market consequence",
-    ],
+    configured=False,
+    reader_name="",
+    reader_role="",
+    selected_domains=[],
+    reading_depth="balanced",
+    preferred_language="français",
+    high_value_topics=[],
+    low_value_topics=[],
     boost_keywords=[],
     mute_keywords=[],
     custom_instructions="",
@@ -129,125 +129,9 @@ app.add_middleware(
 # SSE queue registry: maps client_id -> asyncio.Queue
 _sse_queues: Dict[str, asyncio.Queue] = {}
 
-DEFAULT_FEEDS = [
-    # ── Infra / Cloud / Platform ──────────────────────────────────────────
-    {"url": "https://kubernetes.io/feed.xml",                            "name": "Kubernetes Blog",            "category": "Infra"},
-    {"url": "https://www.cncf.io/feed/",                                 "name": "CNCF",                       "category": "Infra"},
-    {"url": "https://thenewstack.io/feed/",                              "name": "The New Stack",              "category": "Infra"},
-    {"url": "https://blog.cloudflare.com/rss/",                          "name": "Cloudflare Blog",            "category": "Infra"},
-    {"url": "https://netflixtechblog.com/feed",                          "name": "Netflix Tech Blog",          "category": "Infra"},
-    {"url": "https://engineering.fb.com/feed/",                          "name": "Meta Engineering",           "category": "Infra"},
-    {"url": "https://fly.io/blog/feed.xml",                              "name": "Fly.io Blog",                "category": "Infra"},
-    {"url": "https://www.brendangregg.com/blog/rss.xml",                 "name": "Brendan Gregg",              "category": "Infra"},
-    {"url": "https://charity.wtf/feed/",                                 "name": "Charity Majors",             "category": "Infra"},
-    {"url": "https://martinfowler.com/feed.atom",                        "name": "Martin Fowler",              "category": "Infra"},
-    {"url": "https://grafana.com/blog/index.xml",                        "name": "Grafana Blog",               "category": "Infra"},
-    {"url": "https://www.datadoghq.com/blog/feed/",                      "name": "Datadog Engineering",        "category": "Infra"},
-    {"url": "https://blog.bytebytego.com/feed",                          "name": "ByteByteGo",                 "category": "Infra"},
-    # ── Linux / Systems / Containers internals ────────────────────────────
-    {"url": "https://iximiuz.com/en/posts.rss",                          "name": "iximiuz",                    "category": "Infra"},
-    {"url": "https://lwn.net/headlines/rss",                             "name": "LWN.net",                    "category": "Infra"},
-    {"url": "https://fasterthanli.me/index.xml",                         "name": "fasterthanli.me",            "category": "Infra"},
-    {"url": "https://danluu.com/atom.xml",                               "name": "Dan Luu",                    "category": "Infra"},
-    {"url": "https://xeiaso.net/blog.rss",                               "name": "Xe Iaso",                    "category": "Infra"},
-    {"url": "https://drewdevault.com/blog/index.xml",                    "name": "Drew DeVault",               "category": "Infra"},
-    {"url": "https://notes.eatonphil.com/rss.xml",                       "name": "Phil Eaton",                 "category": "Infra"},
-    {"url": "https://www.phoronix.com/rss.php",                          "name": "Phoronix",                   "category": "Infra"},
-    {"url": "https://blog.jessfraz.com/index.xml",                       "name": "Jessie Frazelle",            "category": "Infra"},
-    # ── Networking / eBPF ─────────────────────────────────────────────────
-    {"url": "https://tailscale.com/blog/index.xml",                      "name": "Tailscale Blog",             "category": "Infra"},
-    {"url": "https://isovalent.com/blog/index.xml",                      "name": "Isovalent (Cilium/eBPF)",    "category": "Infra"},
-    {"url": "https://www.polarsignals.com/blog/feed",                     "name": "Polar Signals (eBPF)",       "category": "Infra"},
-    # ── K8s weekly / SRE / Distributed Systems ───────────────────────────
-    {"url": "https://lwkd.info/feed.xml",                                "name": "LWKD",                       "category": "Infra"},
-    {"url": "https://blog.palark.com/feed",                              "name": "Palark",                     "category": "Infra"},
-    {"url": "https://aphyr.com/feed",                                    "name": "Aphyr (Jepsen)",             "category": "Infra"},
-    {"url": "https://sreweekly.com/feed",                                "name": "SRE Weekly",                 "category": "Infra"},
-    {"url": "https://feed.infoq.com/sre/",                                "name": "InfoQ SRE",                  "category": "Infra"},
-    {"url": "https://incident.io/blog.xml",                               "name": "incident.io Blog",           "category": "Infra"},
-    {"url": "https://lwcn.dev/newsletter/feed.xml",                       "name": "Last Week in Cloud Native",  "category": "Infra"},
-    {"url": "http://feeds.feedburner.com/HighScalability",                "name": "High Scalability",           "category": "Infra"},
-    {"url": "https://aws.amazon.com/blogs/architecture/feed/",            "name": "AWS Architecture Blog",      "category": "Infra"},
-    {"url": "https://aws.amazon.com/about-aws/whats-new/recent/feed/",    "name": "AWS What's New",             "category": "Infra"},
-    {"url": "https://www.linkedin.com/blog/engineering/feed",             "name": "LinkedIn Engineering",       "category": "Infra"},
-    {"url": "https://eng.uber.com/feed/",                                 "name": "Uber Engineering",           "category": "Infra"},
-    {"url": "https://thereliabilityengineering.substack.com/feed",        "name": "Reliability Engineering",    "category": "Infra"},
-    {"url": "https://newsletter.systemdesign.one/feed",                   "name": "System Design Newsletter",   "category": "Infra"},
-    {"url": "https://dataengweekly.substack.com/feed",                    "name": "Data Eng Weekly",            "category": "Infra"},
-    {"url": "https://cirinc.substack.com/feed",                           "name": "CIR DeepTech",               "category": "Infra"},
-    {"url": "https://read.srepath.com/feed",                              "name": "Reliability Enablers",       "category": "Infra"},
-    {"url": "https://slack.engineering/feed",                            "name": "Slack Engineering",          "category": "Infra"},
-    # ── eBPF deep dives ───────────────────────────────────────────────────
-    {"url": "https://howtech.substack.com/feed",                         "name": "How Tech (eBPF/XDP)",        "category": "Infra"},
-    # ── Rust / Go ─────────────────────────────────────────────────────────
-    {"url": "https://blog.rust-lang.org/feed.xml",                       "name": "Rust Blog",                  "category": "Infra"},
-    {"url": "https://blog.rust-lang.org/inside-rust/feed.xml",           "name": "Inside Rust",                "category": "Infra"},
-    {"url": "https://go.dev/blog/feed.atom",                             "name": "Go Blog",                    "category": "Infra"},
-    # ── Self-hosting / Homelab ────────────────────────────────────────────
-    {"url": "https://blog.alexellis.io/rss/",                            "name": "Alex Ellis",                 "category": "Infra"},
-    {"url": "https://selfh.st/feed/",                                    "name": "selfh.st",                   "category": "Infra"},
-    # ── AI / LLM / Agents ────────────────────────────────────────────────
-    {"url": "https://huyenchip.com/feed",                                "name": "Huyen Chip",                 "category": "AI"},
-    {"url": "https://lilianweng.github.io/feed.xml",                     "name": "Lilian Weng",                "category": "AI"},
-    {"url": "https://www.anthropic.com/news/rss.xml",                    "name": "Anthropic",                  "category": "AI"},
-    {"url": "https://huggingface.co/blog/feed.xml",                      "name": "HuggingFace Blog",           "category": "AI"},
-    {"url": "https://bair.berkeley.edu/blog/feed.xml",                   "name": "BAIR Blog",                  "category": "AI"},
-    {"url": "https://eugeneyan.com/rss.xml",                             "name": "Eugene Yan",                 "category": "AI"},
-    {"url": "https://magazine.sebastianraschka.com/feed",                "name": "Sebastian Raschka",          "category": "AI"},
-    {"url": "https://www.interconnects.ai/feed",                         "name": "interconnects.ai",           "category": "AI"},
-    {"url": "https://www.latent.space/feed",                             "name": "Latent Space",               "category": "AI"},
-    {"url": "https://mlabonne.github.io/blog/feed.xml",                  "name": "Maxime Labonne",             "category": "AI"},
-    {"url": "https://vickiboykis.com/index.xml",                         "name": "Vicky Boykis",               "category": "AI"},
-    {"url": "https://www.deeplearning.ai/the-batch/feed/rss/",           "name": "The Batch (Andrew Ng)",      "category": "AI"},
-    {"url": "https://hamel.dev/feed.xml",                                "name": "Hamel Husain",               "category": "AI"},
-    {"url": "https://timdettmers.com/feed/",                             "name": "Tim Dettmers",               "category": "AI"},
-    {"url": "https://decodingml.substack.com/feed",                      "name": "Decoding ML",                "category": "AI"},
-    {"url": "https://developer.nvidia.com/blog/feed",                    "name": "NVIDIA Dev Blog",            "category": "AI"},
-    {"url": "https://neptune.ai/blog/feed",                              "name": "neptune.ai",                 "category": "AI"},
-    # ── Cybersécurité ─────────────────────────────────────────────────────
-    {"url": "https://portswigger.net/research/rss",                      "name": "PortSwigger Research",       "category": "Sec"},
-    {"url": "https://googleprojectzero.blogspot.com/feeds/posts/default","name": "Google Project Zero",        "category": "Sec"},
-    {"url": "https://blog.trailofbits.com/feed/",                        "name": "Trail of Bits",              "category": "Sec"},
-    {"url": "https://lcamtuf.substack.com/feed",                         "name": "lcamtuf",                    "category": "Sec"},
-    {"url": "https://secret.club/feed.xml",                              "name": "secret.club",                "category": "Sec"},
-    {"url": "https://krebsonsecurity.com/feed/",                         "name": "Krebs on Security",          "category": "Sec"},
-    {"url": "https://www.schneier.com/feed/atom/",                       "name": "Bruce Schneier",             "category": "Sec"},
-    {"url": "https://posts.specterops.io/feed",                          "name": "SpecterOps",                 "category": "Sec"},
-    {"url": "https://research.nccgroup.com/feed/",                       "name": "NCC Group Research",         "category": "Sec"},
-    {"url": "https://blog.xpnsec.com/rss.xml",                          "name": "Adam Chester (XPN)",         "category": "Sec"},
-    {"url": "https://objective-see.org/rss.xml",                         "name": "Objective-See",              "category": "Sec"},
-    {"url": "https://www.zerodayinitiative.com/rss/published/",          "name": "Zero Day Initiative",        "category": "Sec"},
-    {"url": "https://research.checkpoint.com/feed/",                     "name": "Check Point Research",       "category": "Sec"},
-    {"url": "https://infosecwriteups.com/feed",                          "name": "InfoSec Write-ups",          "category": "Sec"},
-    # ── ArXiv — Research Papers ───────────────────────────────────────────
-    {"url": "https://export.arxiv.org/rss/cs.AI",                       "name": "arXiv cs.AI",                "category": "Papers"},
-    {"url": "https://export.arxiv.org/rss/cs.LG",                       "name": "arXiv cs.LG",                "category": "Papers"},
-    {"url": "https://export.arxiv.org/rss/cs.DC",                       "name": "arXiv cs.DC",                "category": "Papers"},
-    {"url": "https://export.arxiv.org/rss/cs.NI",                       "name": "arXiv cs.NI",                "category": "Papers"},
-    {"url": "https://export.arxiv.org/rss/cs.CR",                       "name": "arXiv cs.CR",                "category": "Papers"},
-    {"url": "https://export.arxiv.org/rss/cs.OS",                       "name": "arXiv cs.OS",                "category": "Papers"},
-    # ── High-signal généraliste ───────────────────────────────────────────
-    {"url": "https://simonwillison.net/atom/everything/",                "name": "Simon Willison",             "category": "High-signal"},
-    {"url": "https://jvns.ca/atom.xml",                                  "name": "Julia Evans",                "category": "High-signal"},
-    {"url": "https://rachelbythebay.com/w/atom.xml",                     "name": "rachelbythebay",             "category": "High-signal"},
-    {"url": "https://news.ycombinator.com/rss",                          "name": "Hacker News",                "category": "High-signal"},
-    {"url": "https://lobste.rs/rss",                                     "name": "Lobsters",                   "category": "High-signal"},
-    {"url": "https://newsletter.pragmaticengineer.com/feed",             "name": "Pragmatic Engineer",         "category": "High-signal"},
-    {"url": "https://queue.acm.org/rss/feeds/queuecontent.xml",          "name": "ACM Queue",                  "category": "High-signal"},
-    {"url": "http://www.paulgraham.com/rss.html",                        "name": "Paul Graham",                "category": "High-signal"},
-    {"url": "https://the.scapegoat.dev/rss.xml",                         "name": "The Scapegoat Dev",          "category": "High-signal"},
-    {"url": "https://matklad.github.io/feed.xml",                        "name": "matklad",                    "category": "High-signal"},
-    # ── Reddit communities — scored carefully via Reddit-aware extraction ─
-    {"url": "https://www.reddit.com/r/sre/.rss",                          "name": "r/sre",                      "category": "Communities"},
-    {"url": "https://www.reddit.com/r/devops/.rss",                       "name": "r/devops",                   "category": "Communities"},
-    {"url": "https://www.reddit.com/r/kubernetes/.rss",                   "name": "r/kubernetes",               "category": "Communities"},
-    {"url": "https://www.reddit.com/r/sysadmin/.rss",                     "name": "r/sysadmin",                 "category": "Communities"},
-    {"url": "https://www.reddit.com/r/homelab/.rss",                      "name": "r/homelab",                  "category": "Communities"},
-    {"url": "https://www.reddit.com/r/selfhosted/.rss",                   "name": "r/selfhosted",               "category": "Communities"},
-    {"url": "https://www.reddit.com/r/networking/.rss",                   "name": "r/networking",               "category": "Communities"},
-    {"url": "https://www.reddit.com/r/Observability/.rss",                "name": "r/Observability",            "category": "Communities"},
-]
-
+# Kept as an alias to balanced neutral fallback feeds; curated per-domain packs
+# live in profile_catalog.py and are chosen by the user during onboarding.
+DEFAULT_FEEDS = NEUTRAL_FALLBACK_FEEDS
 
 def _run_cleanup() -> int:
     """Synchronous cleanup logic — returns number of deleted articles.
@@ -355,19 +239,9 @@ async def startup():
     if backfilled:
         print(f"[startup] Backfilled reading_time for {backfilled} article(s)")
 
-    db = SessionLocal()
-    try:
-        existing_urls = {url for (url,) in db.query(Feed.url).all()}
-        added = 0
-        for feed_data in DEFAULT_FEEDS:
-            if feed_data["url"] not in existing_urls:
-                db.add(Feed(**feed_data))
-                added += 1
-        if added:
-            db.commit()
-            print(f"[startup] Added {added} new default feed(s)")
-    finally:
-        db.close()
+    # Do not force a hardcoded personal feed list on fresh installs:
+    # feeds are selected by the user during first-login onboarding.
+    # Existing installations keep all their existing feeds untouched.
 
 
 # ---------------------------------------------------------------------------
@@ -1304,7 +1178,7 @@ async def delete_feed(feed_id: int, db: Session = Depends(get_db), _: None = _au
 
 
 # ---------------------------------------------------------------------------
-# Scoring profile settings (user-editable topics + deterministic keyword rules)
+# Scoring profile settings & first-login onboarding
 # ---------------------------------------------------------------------------
 
 def _load_scoring_profile(db: Session) -> ScoringProfile:
@@ -1313,15 +1187,55 @@ def _load_scoring_profile(db: Session) -> ScoringProfile:
         return DEFAULT_SCORING_PROFILE.model_copy(deep=True)
     try:
         data = json.loads(row.value_json or "{}")
+        # Legacy rows saved before `configured` existed are considered configured
+        # if the user had saved at least one preference field.
+        if "configured" not in data:
+            data["configured"] = bool(
+                data.get("high_value_topics")
+                or data.get("low_value_topics")
+                or data.get("custom_instructions")
+                or data.get("reader_name")
+                or data.get("reader_role")
+                or data.get("boost_keywords")
+            )
         profile = ScoringProfile.model_validate(data)
-        if not profile.high_value_topics:
-            profile.high_value_topics = list(DEFAULT_SCORING_PROFILE.high_value_topics)
-        if not profile.low_value_topics:
-            profile.low_value_topics = list(DEFAULT_SCORING_PROFILE.low_value_topics)
         profile.updated_at = row.updated_at
         return profile
     except Exception:
         return DEFAULT_SCORING_PROFILE.model_copy(deep=True)
+
+
+def _save_scoring_profile(db: Session, profile: ScoringProfile, *, mark_configured: bool = True) -> ScoringProfile:
+    now = datetime.now(timezone.utc)
+    payload = profile.model_dump(exclude={"updated_at"})
+    if mark_configured:
+        payload["configured"] = True
+    row = db.query(AppSetting).filter(AppSetting.key == SCORING_PROFILE_KEY).first()
+    if row:
+        row.value_json = json.dumps(payload, ensure_ascii=False)
+        row.updated_at = now
+    else:
+        row = AppSetting(
+            key=SCORING_PROFILE_KEY,
+            value_json=json.dumps(payload, ensure_ascii=False),
+            updated_at=now,
+        )
+        db.add(row)
+    db.commit()
+    return _load_scoring_profile(db)
+
+
+@app.get("/api/settings/starter-packs", response_model=List[StarterFeedPackOut])
+async def list_starter_packs(_: None = _auth):
+    return [
+        StarterFeedPackOut(
+            domain=pack["domain"],
+            label=pack["label"],
+            description=pack["description"],
+            feeds=[StarterFeedItem(**f) for f in pack["feeds"]],
+        )
+        for pack in STARTER_FEED_PACKS
+    ]
 
 
 @app.get("/api/settings/scoring-profile", response_model=ScoringProfile)
@@ -1335,22 +1249,107 @@ async def update_scoring_profile_route(
     db: Session = Depends(get_db),
     _: None = _auth,
 ):
-    now = datetime.now(timezone.utc)
-    payload = body.model_dump(exclude={"updated_at"})
-    row = db.query(AppSetting).filter(AppSetting.key == SCORING_PROFILE_KEY).first()
-    if row:
-        row.value_json = json.dumps(payload, ensure_ascii=False)
-        row.updated_at = now
-    else:
-        row = AppSetting(
-            key=SCORING_PROFILE_KEY,
-            value_json=json.dumps(payload, ensure_ascii=False),
-            updated_at=now,
+    saved = _save_scoring_profile(db, body, mark_configured=True)
+    asyncio.create_task(_invalidate_scorer_cache())
+    return saved
+
+
+@app.post("/api/settings/onboarding/complete", response_model=OnboardingCompleteOut)
+async def complete_onboarding_route(
+    body: OnboardingCompleteRequest,
+    db: Session = Depends(get_db),
+    _: None = _auth,
+):
+    profile_data = ScoringProfile(
+        configured=True,
+        reader_name=body.reader_name,
+        reader_role=body.reader_role,
+        selected_domains=body.selected_domains,
+        reading_depth=body.reading_depth,
+        preferred_language=body.preferred_language,
+        high_value_topics=body.high_value_topics,
+        low_value_topics=body.low_value_topics,
+        boost_keywords=body.boost_keywords,
+        mute_keywords=body.mute_keywords,
+        custom_instructions=body.custom_instructions,
+    )
+    saved = _save_scoring_profile(db, profile_data, mark_configured=True)
+
+    # Apply curated starter feed packs if requested (or neutral fallback when DB has no active feeds)
+    selected_feeds: list[dict] = []
+    seen_urls: set[str] = set()
+    for domain in body.starter_feed_domains:
+        pack = STARTER_PACKS_BY_DOMAIN.get(domain)
+        if not pack:
+            continue
+        for f in pack["feeds"]:
+            if f["url"] not in seen_urls:
+                seen_urls.add(f["url"])
+                selected_feeds.append(f)
+
+    active_feed_count = (
+        db.query(Feed)
+        .filter(Feed.active == True, Feed.url != SAVED_FEED_URL)
+        .count()
+    )
+    if not selected_feeds and active_feed_count == 0:
+        for f in NEUTRAL_FALLBACK_FEEDS:
+            if f["url"] not in seen_urls:
+                seen_urls.add(f["url"])
+                selected_feeds.append(f)
+
+    feeds_added = 0
+    feeds_reactivated = 0
+    feeds_deactivated = 0
+
+    if selected_feeds:
+        existing_by_url = {f.url: f for f in db.query(Feed).all()}
+        for f_data in selected_feeds:
+            existing = existing_by_url.get(f_data["url"])
+            if existing:
+                if not existing.active:
+                    existing.active = True
+                    feeds_reactivated += 1
+            else:
+                db.add(Feed(url=f_data["url"], name=f_data["name"], category=f_data["category"], active=True))
+                feeds_added += 1
+
+        if body.replace_existing_feeds:
+            for url, feed_obj in existing_by_url.items():
+                if url == SAVED_FEED_URL:
+                    continue
+                if url not in seen_urls and feed_obj.active:
+                    feed_obj.active = False
+                    feeds_deactivated += 1
+
+    articles_requeued = 0
+    if body.rescore_recent:
+        recent_articles = (
+            db.query(Article)
+            .filter(Article.score.isnot(None))
+            .order_by(Article.created_at.desc())
+            .limit(60)
+            .all()
         )
-        db.add(row)
+        for art in recent_articles:
+            art.score = None
+            art.scoring_status = "queued"
+            art.score_attempts = 0
+            art.next_score_attempt_at = None
+            art.score_last_error = None
+            art.score_locked_at = None
+        articles_requeued = len(recent_articles)
+
     db.commit()
     asyncio.create_task(_invalidate_scorer_cache())
-    return _load_scoring_profile(db)
+
+    return OnboardingCompleteOut(
+        profile=saved,
+        feeds_added=feeds_added,
+        feeds_reactivated=feeds_reactivated,
+        feeds_deactivated=feeds_deactivated,
+        articles_requeued=articles_requeued,
+    )
 
 
 @app.get("/api/internal/scoring-profile", response_model=ScoringProfile)

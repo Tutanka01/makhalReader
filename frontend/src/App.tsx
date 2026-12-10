@@ -7,6 +7,7 @@ import { ReaderView } from './components/ReaderView'
 import { FeedManagerPanel } from './components/FeedManagerPanel'
 import { CommandPalette } from './components/CommandPalette'
 import { ScoringProfileModal } from './components/ScoringProfileModal'
+import { OnboardingFlow } from './components/OnboardingFlow'
 import { filterForMission, type MissionKey } from './components/MissionSelect'
 import { OfflineBanner } from './components/OfflineBanner'
 import { LoginView } from './components/LoginView'
@@ -19,7 +20,7 @@ import { useSSE } from './hooks/useSSE'
 import { useOnlineStatus } from './hooks/useOnlineStatus'
 import { useTheme } from './hooks/useTheme'
 import { useLayout } from './hooks/useLayout'
-import type { Feed } from './types'
+import type { Feed, OnboardingCompleteResult, ScoringProfile } from './types'
 import { PanelLeftClose, PanelLeftOpen, Radar } from 'lucide-react'
 import { IconButton, Kbd } from './components/ui'
 
@@ -110,6 +111,9 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
   const [feedManagerOpen, setFeedManagerOpen] = useState(false)
   const [scoringProfileOpen, setScoringProfileOpen] = useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const [profile, setProfile] = useState<ScoringProfile | null>(null)
+  const [profileLoaded, setProfileLoaded] = useState(false)
+  const [recalibrateOpen, setRecalibrateOpen] = useState(false)
   const [appView, setAppView] = useState<AppView>(initialUrl.view)
   const [briefingMode, setBriefingMode] = useState<BriefingMode>('live')
   const toggleBriefingMode = useCallback(() => {
@@ -124,6 +128,7 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
     submitFeedback,
     saveUrl,
     setFilter,
+    fetchArticles,
     filter,
     articles,
     searchResults,
@@ -164,6 +169,28 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
   }, [onLogout])
 
   useEffect(() => { refreshFeeds() }, [refreshFeeds])
+
+  const loadProfile = useCallback(() => {
+    fetch('/api/settings/scoring-profile', { credentials: 'include' })
+      .then(r => {
+        if (r.status === 401) { onLogout(); return null }
+        return r.ok ? r.json() : null
+      })
+      .then((data: ScoringProfile | null) => {
+        if (data) setProfile(data)
+      })
+      .catch(console.error)
+      .finally(() => setProfileLoaded(true))
+  }, [onLogout])
+
+  useEffect(() => { loadProfile() }, [loadProfile])
+
+  const handleOnboardingComplete = useCallback((result: OnboardingCompleteResult) => {
+    setProfile(result.profile)
+    setRecalibrateOpen(false)
+    refreshFeeds()
+    fetchArticles(true)
+  }, [refreshFeeds, fetchArticles])
 
   const stacked = layout !== 'wide'
   const readerVisible = appView === 'feed' && selectedId !== null && (!stacked || readerOpen)
@@ -391,7 +418,40 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
       />
     )
   } else if (!stacked) {
-    mainContent = <EmptyReaderState sidebarOpen={sidebarOpen} onToggleSidebar={toggleListPane} />
+    mainContent = (
+      <EmptyReaderState
+        readerName={profile?.reader_name}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={toggleListPane}
+      />
+    )
+  }
+
+  // Wait briefly for the reader profile check so first-time users land
+  // straight in the onboarding calibration flow without flashing the feed list.
+  if (!profileLoaded) {
+    return (
+      <div className="flex h-[100dvh] w-screen items-center justify-center bg-bg-base">
+        <div className="flex items-center gap-3 text-sm text-text-muted">
+          <Radar className="h-4 w-4 animate-spin text-accent-blue [animation-duration:2.4s]" />
+          Préparation de ton espace…
+        </div>
+      </div>
+    )
+  }
+
+  if ((profile && !profile.configured) || recalibrateOpen) {
+    return (
+      <OnboardingFlow
+        initialProfile={profile}
+        mode={profile && !profile.configured ? 'first-run' : 'recalibrate'}
+        existingFeedsCount={feeds.length}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onComplete={handleOnboardingComplete}
+        onCancel={recalibrateOpen ? () => setRecalibrateOpen(false) : undefined}
+      />
+    )
   }
 
   const chromeVisible = layout === 'compact' && !readerVisible
@@ -416,6 +476,8 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
       <ScoringProfileModal
         open={scoringProfileOpen}
         onClose={() => setScoringProfileOpen(false)}
+        onSaved={updated => setProfile(updated)}
+        onOpenWizard={() => setRecalibrateOpen(true)}
       />
 
       <CommandPalette
@@ -430,6 +492,7 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
         onSaveUrl={handleSaveUrl}
         onOpenFeedManager={() => setFeedManagerOpen(true)}
         onOpenScoringProfile={() => setScoringProfileOpen(true)}
+        onOpenOnboardingWizard={() => setRecalibrateOpen(true)}
       />
 
       {showHelp && <ShortcutsDialog onClose={() => setShowHelp(false)} />}
@@ -496,12 +559,15 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
 }
 
 function EmptyReaderState({
+  readerName,
   sidebarOpen,
   onToggleSidebar,
 }: {
+  readerName?: string
   sidebarOpen: boolean
   onToggleSidebar: () => void
 }) {
+  const cleanName = readerName?.trim()
   return (
     <div className="flex h-full flex-col">
       {/* Toolbar stub to align with ReaderView toolbar */}
@@ -517,7 +583,7 @@ function EmptyReaderState({
           <Radar className="h-6 w-6" />
         </div>
         <h2 className="mb-1.5 text-base font-semibold text-text-primary">
-          Choisis un article à lire
+          {cleanName ? `Bonjour ${cleanName}, choisis un article à lire` : 'Choisis un article à lire'}
         </h2>
         <p className="mb-6 max-w-xs text-sm leading-relaxed text-text-muted">
           Les mieux notés par l’IA sont en haut de la liste.

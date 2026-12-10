@@ -139,14 +139,50 @@ def test_fts_search_operators_and_related_articles():
 def test_scoring_profile_feed_roi_batch_read_rescore_and_highlights_hub():
     client = _auth_client()
 
-    # Scoring profile GET + PUT
+    # Scoring profile GET (unconfigured neutral default on fresh DB — no personal profile hardcoded)
     p0 = client.get("/api/settings/scoring-profile")
     assert p0.status_code == 200
-    assert len(p0.json()["high_value_topics"]) >= 3
+    assert p0.json()["configured"] is False
+    assert p0.json()["high_value_topics"] == []
+    assert p0.json()["reader_name"] == ""
+
+    # Starter feed packs are exposed for onboarding
+    packs = client.get("/api/settings/starter-packs")
+    assert packs.status_code == 200
+    pack_domains = {p["domain"] for p in packs.json()}
+    assert {"ai-agents", "product-design", "science-deeptech"}.issubset(pack_domains)
+
+    # First-login onboarding completion saves profile, applies starter feeds & marks configured=True
+    onb = client.post(
+        "/api/settings/onboarding/complete",
+        json={
+            "reader_name": "Alex",
+            "reader_role": "Product Designer",
+            "selected_domains": ["product-design", "frontend-web"],
+            "reading_depth": "curious",
+            "preferred_language": "français",
+            "high_value_topics": ["Design systems & UI craft", "Local-first web apps"],
+            "low_value_topics": ["Generic hype"],
+            "boost_keywords": ["Design-Systems", "Local-First"],
+            "mute_keywords": ["Sponsored"],
+            "custom_instructions": "Favor thoughtful essays and real case studies.",
+            "starter_feed_domains": ["product-design"],
+            "replace_existing_feeds": False,
+            "rescore_recent": False,
+        },
+    )
+    assert onb.status_code == 200
+    onb_body = onb.json()
+    assert onb_body["profile"]["configured"] is True
+    assert onb_body["profile"]["reader_name"] == "Alex"
+    assert onb_body["profile"]["reading_depth"] == "curious"
+    assert onb_body["profile"]["boost_keywords"] == ["design-systems", "local-first"]
+    assert onb_body["feeds_added"] >= 1
 
     updated = client.put(
         "/api/settings/scoring-profile",
         json={
+            "reader_name": "Alex",
             "high_value_topics": ["eBPF and Linux kernel"],
             "low_value_topics": ["AI hype"],
             "boost_keywords": ["Cilium", "CVE"],
@@ -156,6 +192,7 @@ def test_scoring_profile_feed_roi_batch_read_rescore_and_highlights_hub():
     )
     assert updated.status_code == 200
     body = updated.json()
+    assert body["configured"] is True
     assert body["boost_keywords"] == ["cilium", "cve"]
     assert body["mute_keywords"] == ["webinar"]
 

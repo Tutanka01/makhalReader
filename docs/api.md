@@ -72,15 +72,17 @@ Valeurs : `1` pour positif, `-1` pour negatif, `0` pour retirer le feedback.
 | `DELETE` | `/api/feeds/{feed_id}` | Desactive un feed |
 | `POST` | `/api/feeds/opml` | Importe des feeds depuis OPML |
 
-## Profil de scoring & Briefing
+## Profil de scoring, Onboarding & Briefing
 
 | Methode | Chemin | Description |
 | --- | --- | --- |
-| `GET` | `/api/settings/scoring-profile` | Recupere les sujets et regles (`boost_keywords`, `mute_keywords`) |
-| `PUT` | `/api/settings/scoring-profile` | Met a jour le profil et invalide le cache `scorer` |
+| `GET` | `/api/settings/scoring-profile` | Recupere le profil lecteur (`configured`, `reader_name`, `reader_role`, `reading_depth`, `preferred_language`, `selected_domains`, sujets, `boost_keywords`, `mute_keywords`) |
+| `PUT` | `/api/settings/scoring-profile` | Met a jour le profil, marque `configured=true` et invalide le cache `scorer` |
+| `GET` | `/api/settings/starter-packs` | Liste les packs de flux RSS par domaine proposes lors de l'onboarding |
+| `POST` | `/api/settings/onboarding/complete` | Finalise l'onboarding : enregistre le profil, active les packs de sources choisis et re-queue optionnellement les articles recents |
 | `GET` | `/api/briefings` | Historique des briefings |
 | `GET` | `/api/briefings/latest` | Dernier briefing genere |
-| `POST` | `/api/briefings/generate?hours=24` | Genere un briefing sur 24h, 48h ou 168h (avec continuite inter-jours) |
+| `POST` | `/api/briefings/generate?hours=24` | Genere un briefing sur 24h, 48h ou 168h (adapte au profil lecteur et a sa langue) |
 
 Payload creation :
 

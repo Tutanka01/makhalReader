@@ -25,7 +25,24 @@ def test_messages_have_system_and_user_with_language():
     msgs = build_briefing_messages([{"id": 1}], "français")
     assert msgs[0]["role"] == "system"
     assert "français" in msgs[0]["content"]
+    assert "SRE/infra/IA" not in msgs[0]["content"]
     assert "1" in msgs[1]["content"]  # the item id appears in the user payload
+
+
+def test_messages_personalize_with_reader_profile():
+    msgs = build_briefing_messages(
+        [{"id": 1}],
+        "English",
+        profile={
+            "reader_name": "Maya",
+            "reader_role": "Product Designer",
+            "high_value_topics": ["Design systems", "Typography"],
+        },
+    )
+    assert "Maya" in msgs[0]["content"]
+    assert "Product Designer" in msgs[0]["content"]
+    assert "Design systems" in msgs[0]["content"]
+    assert "English" in msgs[0]["content"]
 
 
 def test_parse_drops_unknown_ids_and_caps_top_picks():

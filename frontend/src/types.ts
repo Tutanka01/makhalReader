@@ -109,13 +109,48 @@ export interface HighlightWithArticle extends Highlight {
   article_score: number | null
 }
 
+export type ReadingDepth = 'balanced' | 'deep-technical' | 'executive' | 'curious'
+
 export interface ScoringProfile {
+  configured: boolean
+  reader_name: string
+  reader_role: string
+  selected_domains: string[]
+  reading_depth: ReadingDepth
+  preferred_language: string
   high_value_topics: string[]
   low_value_topics: string[]
   boost_keywords: string[]
   mute_keywords: string[]
   custom_instructions: string
   updated_at?: string | null
+}
+
+export interface StarterFeedItem {
+  url: string
+  name: string
+  category: string
+}
+
+export interface StarterFeedPack {
+  domain: string
+  label: string
+  description: string
+  feeds: StarterFeedItem[]
+}
+
+export interface OnboardingCompletePayload extends ScoringProfile {
+  starter_feed_domains: string[]
+  replace_existing_feeds: boolean
+  rescore_recent: boolean
+}
+
+export interface OnboardingCompleteResult {
+  profile: ScoringProfile
+  feeds_added: number
+  feeds_reactivated: number
+  feeds_deactivated: number
+  articles_requeued: number
 }
 
 export interface AskTurn {

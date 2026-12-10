@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Wand2,
   X,
 } from 'lucide-react'
 import type { Feed } from '../types'
@@ -31,6 +32,7 @@ interface CommandPaletteProps {
   onSaveUrl: (url: string) => Promise<void>
   onOpenFeedManager: () => void
   onOpenScoringProfile: () => void
+  onOpenOnboardingWizard?: () => void
 }
 
 interface PaletteItem {
@@ -58,6 +60,7 @@ export function CommandPalette({
   onSaveUrl,
   onOpenFeedManager,
   onOpenScoringProfile,
+  onOpenOnboardingWizard,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -108,6 +111,9 @@ export function CommandPalette({
 
     const actions: PaletteItem[] = [
       { id: 'a-profile', group: 'Actions', label: 'Profil IA & Règles de scoring', subtitle: 'Éditer sujets, mots-clés boost et mute', icon: SlidersHorizontal, action: () => { onClose(); onOpenScoringProfile() } },
+      ...(onOpenOnboardingWizard
+        ? [{ id: 'a-wizard', group: 'Actions', label: 'Configurer mon profil (assistant guidé)', subtitle: 'Ajuster thèmes, filtres et sources de départ', icon: Wand2, action: () => { onClose(); onOpenOnboardingWizard() } }]
+        : []),
       { id: 'a-feeds', group: 'Actions', label: 'Gérer les sources RSS', subtitle: 'Ajouter, éditer, voir le ROI par source', icon: Settings2, action: () => { onClose(); onOpenFeedManager() } },
       {
         id: 'a-theme',
@@ -145,7 +151,7 @@ export function CommandPalette({
     }
 
     return out
-  }, [trimmed, isUrl, feeds, theme, onChangeView, onSelectMission, onSelectFeed, onSaveUrl, onOpenFeedManager, onOpenScoringProfile, onToggleTheme, onClose])
+  }, [trimmed, isUrl, feeds, theme, onChangeView, onSelectMission, onSelectFeed, onSaveUrl, onOpenFeedManager, onOpenScoringProfile, onOpenOnboardingWizard, onToggleTheme, onClose])
 
   useEffect(() => {
     setActiveIndex(0)

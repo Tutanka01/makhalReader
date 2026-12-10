@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, field_validator, model_validator
 
@@ -284,7 +284,16 @@ class BatchReadRequest(BaseModel):
         return [int(i) for i in v[:200] if int(i) > 0]
 
 
+_READING_DEPTHS = {"balanced", "deep-technical", "executive", "curious"}
+
+
 class ScoringProfile(BaseModel):
+    configured: bool = False
+    reader_name: str = ""
+    reader_role: str = ""
+    selected_domains: List[str] = []
+    reading_depth: Literal["balanced", "deep-technical", "executive", "curious"] = "balanced"
+    preferred_language: str = "français"
     high_value_topics: List[str] = []
     low_value_topics: List[str] = []
     boost_keywords: List[str] = []
@@ -292,12 +301,46 @@ class ScoringProfile(BaseModel):
     custom_instructions: str = ""
     updated_at: Optional[datetime] = None
 
+    @field_validator("reader_name", mode="before")
+    @classmethod
+    def clean_reader_name(cls, v: Any) -> str:
+        return str(v or "").strip()[:80]
+
+    @field_validator("reader_role", mode="before")
+    @classmethod
+    def clean_reader_role(cls, v: Any) -> str:
+        return str(v or "").strip()[:140]
+
+    @field_validator("selected_domains", mode="before")
+    @classmethod
+    def clean_domains(cls, v: Any) -> List[str]:
+        if not isinstance(v, list):
+            return []
+        out: List[str] = []
+        for x in v[:16]:
+            d = str(x).strip().lower()[:60]
+            if d and d not in out:
+                out.append(d)
+        return out
+
+    @field_validator("reading_depth", mode="before")
+    @classmethod
+    def clean_reading_depth(cls, v: Any) -> str:
+        val = str(v or "").strip().lower()
+        return val if val in _READING_DEPTHS else "balanced"
+
+    @field_validator("preferred_language", mode="before")
+    @classmethod
+    def clean_language(cls, v: Any) -> str:
+        val = str(v or "").strip()[:40]
+        return val or "français"
+
     @field_validator("high_value_topics", "low_value_topics", mode="before")
     @classmethod
     def clean_topics(cls, v: Any) -> List[str]:
         if not isinstance(v, list):
             return []
-        return [str(x).strip()[:220] for x in v[:20] if str(x).strip()]
+        return [str(x).strip()[:220] for x in v[:24] if str(x).strip()]
 
     @field_validator("boost_keywords", "mute_keywords", mode="before")
     @classmethod
@@ -314,7 +357,46 @@ class ScoringProfile(BaseModel):
     @field_validator("custom_instructions", mode="before")
     @classmethod
     def clean_instructions(cls, v: Any) -> str:
-        return str(v or "").strip()[:1000]
+        return str(v or "").strip()[:1200]
+
+
+class OnboardingCompleteRequest(ScoringProfile):
+    starter_feed_domains: List[str] = []
+    replace_existing_feeds: bool = False
+    rescore_recent: bool = False
+
+    @field_validator("starter_feed_domains", mode="before")
+    @classmethod
+    def clean_starter_domains(cls, v: Any) -> List[str]:
+        if not isinstance(v, list):
+            return []
+        out: List[str] = []
+        for x in v[:16]:
+            d = str(x).strip().lower()[:60]
+            if d and d not in out:
+                out.append(d)
+        return out
+
+
+class StarterFeedItem(BaseModel):
+    url: str
+    name: str
+    category: str
+
+
+class StarterFeedPackOut(BaseModel):
+    domain: str
+    label: str
+    description: str
+    feeds: List[StarterFeedItem]
+
+
+class OnboardingCompleteOut(BaseModel):
+    profile: ScoringProfile
+    feeds_added: int = 0
+    feeds_reactivated: int = 0
+    feeds_deactivated: int = 0
+    articles_requeued: int = 0
 
 
 # ---------------------------------------------------------------------------

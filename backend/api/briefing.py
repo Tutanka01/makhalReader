@@ -5,7 +5,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from database import Article, Briefing, Feed
+from database import AppSetting, Article, Briefing, Feed
 from llm import complete_json, resolve_provider
 
 BRIEFING_MIN_SCORE = float(os.getenv("BRIEFING_MIN_SCORE", "6.0"))
@@ -32,9 +32,10 @@ def compact_articles(rows: list[dict]) -> list[dict]:
 
 
 _SYSTEM_TEMPLATE = (
-    "Tu es l'éditeur de briefing de MakhalReader, pour un ingénieur SRE/infra/IA.\n"
-    "On te donne les meilleurs articles techniques ({window_label}, métadonnées compactes).\n"
-    "Produis un briefing en {language}, dense et sans bla-bla.\n\n"
+    "Tu es l'éditeur de briefing de MakhalReader{reader_context}.\n"
+    "On te donne les meilleurs articles ({window_label}, métadonnées compactes).\n"
+    "Produis un briefing en {language}, dense, clair et sans bla-bla.\n"
+    "{profile_note}\n"
     "Règles:\n"
     "- Regroupe les articles par THÈME (3 à 6 sections). Ne crée pas une section par article.\n"
     "- Pour chaque section: un titre court, une synthèse d'un paragraphe (ce qui se passe, "
@@ -48,6 +49,17 @@ _SYSTEM_TEMPLATE = (
     '{{"intro": "1-2 phrases", "sections": [{{"title": "...", "synthesis": "...", '
     '"why_it_matters": "...", "article_ids": [12, 45]}}], "top_picks": [45, 12, 78]}}'
 )
+
+
+def _load_profile_dict(db: Session) -> dict:
+    row = db.query(AppSetting).filter(AppSetting.key == "scoring_profile").first()
+    if not row or not row.value_json:
+        return {}
+    try:
+        data = json.loads(row.value_json)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def _window_label(hours: int) -> str:
@@ -79,7 +91,24 @@ def build_briefing_messages(
     *,
     hours: int = 24,
     previous_topics: Optional[list[str]] = None,
+    profile: Optional[dict] = None,
 ) -> list[dict]:
+    prof = profile or {}
+    reader_name = str(prof.get("reader_name") or "").strip()
+    reader_role = str(prof.get("reader_role") or "").strip()
+    topics = [str(t).strip() for t in (prof.get("high_value_topics") or []) if str(t).strip()][:6]
+
+    context_parts: list[str] = []
+    if reader_name:
+        context_parts.append(f"pour {reader_name}")
+    if reader_role:
+        context_parts.append(f"({reader_role})")
+    reader_context = f", {' '.join(context_parts)}" if context_parts else ""
+
+    profile_note = ""
+    if topics:
+        profile_note = "Centres d'intérêt prioritaires du lecteur : " + " ; ".join(topics) + ".\n"
+
     continuity_note = ""
     if previous_topics:
         continuity_note = (
@@ -95,6 +124,8 @@ def build_briefing_messages(
         {
             "role": "system",
             "content": _SYSTEM_TEMPLATE.format(
+                reader_context=reader_context,
+                profile_note=profile_note,
                 language=language,
                 window_label=_window_label(hours),
                 continuity_note=continuity_note,
@@ -218,11 +249,14 @@ async def generate_briefing(db: Session, *, hours: int = 24, llm=complete_json) 
 
     by_id = {a["id"]: a for a in articles}
     previous_topics = _previous_briefing_topics(db)
+    profile = _load_profile_dict(db)
+    language = str(profile.get("preferred_language") or "").strip() or BRIEFING_LANGUAGE
     messages = build_briefing_messages(
         compact_articles(articles),
-        BRIEFING_LANGUAGE,
+        language,
         hours=hours,
         previous_topics=previous_topics,
+        profile=profile,
     )
     raw = await llm(messages, max_tokens=4096, temperature=0.4)
     if raw is None:
