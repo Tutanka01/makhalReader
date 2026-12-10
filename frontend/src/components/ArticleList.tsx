@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import {
   CheckCheck,
+  Hash,
   Inbox,
   ListFilter,
   Loader2,
   RefreshCw,
+  Rss,
   Search,
   X,
 } from 'lucide-react'
@@ -149,9 +151,14 @@ export function ArticleList({ feeds, onSelect, selectedId }: ArticleListProps) {
     if (index >= 0) virtuosoRef.current?.scrollIntoView({ index, behavior: 'smooth' })
   }, [selectedId]) // only on selection change, not when the page grows
 
-  // Filters diverging from the plain mission presets (category scope, read-status
-  // override) are only visible inside the popover — surface them on the trigger.
-  const hasCustomFilters = Boolean(filter.category) || (!filter.bookmarked && filter.status !== 'unread')
+  // Filters diverging from the plain mission presets (category scope, tag/feed,
+  // read-status override) are only visible inside the popover — surface them.
+  const hasCustomFilters =
+    Boolean(filter.category) ||
+    Boolean(filter.tag) ||
+    Boolean(filter.feedId) ||
+    (!filter.bookmarked && filter.status !== 'unread')
+  const activeFeedName = filter.feedId ? feeds.find(f => f.id === filter.feedId)?.name : null
 
   return (
     <div
@@ -233,7 +240,7 @@ export function ArticleList({ feeds, onSelect, selectedId }: ArticleListProps) {
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               onKeyDown={e => { if (e.key === 'Escape') closeSearch() }}
-              placeholder="Titre, source, tag…"
+              placeholder="FTS5 : texte, tag:ebpf, feed:cloudflare, score:>8…"
               aria-label="Rechercher dans les articles"
               className="h-8 min-w-0 flex-1 bg-transparent text-sm text-text-primary placeholder-text-muted outline-none touch:h-10 [&::-webkit-search-cancel-button]:hidden"
             />
@@ -244,6 +251,40 @@ export function ArticleList({ feeds, onSelect, selectedId }: ArticleListProps) {
             )}
           </div>
           <IconButton onClick={closeSearch} icon={X} label="Fermer la recherche" />
+        </div>
+      )}
+
+      {/* Active tag or feed scope pill */}
+      {(filter.tag || filter.feedId) && (
+        <div className="flex flex-shrink-0 flex-wrap items-center gap-1.5 border-b border-border-subtle bg-bg-surface/60 px-3 py-1.5 text-xs">
+          {filter.tag && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-accent-blue/30 bg-accent-blue/10 px-2 py-0.5 text-[11px] font-medium text-accent-blue">
+              <Hash className="h-3 w-3" />
+              {filter.tag}
+              <button
+                type="button"
+                onClick={() => setFilter({ tag: null })}
+                aria-label="Retirer le filtre tag"
+                className="ml-0.5 rounded-full hover:bg-accent-blue/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
+          {filter.feedId && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-accent-blue/30 bg-accent-blue/10 px-2 py-0.5 text-[11px] font-medium text-accent-blue">
+              <Rss className="h-3 w-3" />
+              {activeFeedName || `Source #${filter.feedId}`}
+              <button
+                type="button"
+                onClick={() => setFilter({ feedId: null })}
+                aria-label="Retirer le filtre source"
+                className="ml-0.5 rounded-full hover:bg-accent-blue/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
         </div>
       )}
 
@@ -300,6 +341,7 @@ export function ArticleList({ feeds, onSelect, selectedId }: ArticleListProps) {
               article={article}
               selected={article.id === selectedId}
               onClick={() => onSelect(article.id)}
+              onSelectTag={tag => setFilter({ tag, status: 'all' })}
             />
           )}
           components={{ Footer: isSearchActive ? () => null : Footer }}

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { AlertTriangle, BookmarkCheck, BookmarkMinus, Check, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { AlertTriangle, BookmarkCheck, BookmarkMinus, Check, MessageSquare, ThumbsDown, ThumbsUp } from 'lucide-react'
 import type { ArticleListItem } from '../types'
 import { useArticlesStore } from '../store/articles'
 import { ScoreBadge } from './ui'
@@ -10,6 +10,7 @@ interface ArticleCardProps {
   article: ArticleListItem
   selected: boolean
   onClick: () => void
+  onSelectTag?: (tag: string) => void
 }
 
 /** Horizontal travel needed to commit a swipe action. */
@@ -17,7 +18,7 @@ const SWIPE_THRESHOLD = 72
 /** Movement before deciding whether the gesture is a swipe or a scroll. */
 const INTENT_SLOP = 8
 
-export function ArticleCard({ article, selected, onClick }: ArticleCardProps) {
+export function ArticleCard({ article, selected, onClick, onSelectTag }: ArticleCardProps) {
   const markRead = useArticlesStore(s => s.markRead)
   const toggleBookmark = useArticlesStore(s => s.toggleBookmark)
 
@@ -59,7 +60,7 @@ export function ArticleCard({ article, selected, onClick }: ArticleCardProps) {
 
   const date = articleDate(article)
   const isRead = Boolean(article.read_at)
-  const excerpt = article.summary_bullets[0]
+  const excerpt = article.search_snippet || article.summary_bullets[0]
   const tags = article.tags.slice(0, 2)
   const armed = Math.abs(offset) >= SWIPE_THRESHOLD
 
@@ -156,15 +157,27 @@ export function ArticleCard({ article, selected, onClick }: ArticleCardProps) {
           <ArticleLensStrip article={article} max={1} compact skipFresh className="flex-shrink-0" />
           <div className="flex min-w-0 flex-1 gap-1.5 overflow-hidden">
             {tags.map(tag => (
-              <span
+              <button
                 key={tag}
-                className="truncate rounded bg-bg-elevated px-1.5 py-0.5 text-[11px] text-text-muted"
+                type="button"
+                onClick={e => {
+                  if (!onSelectTag) return
+                  e.stopPropagation()
+                  onSelectTag(tag)
+                }}
+                className="truncate rounded bg-bg-elevated px-1.5 py-0.5 text-[11px] text-text-muted transition-colors hover:bg-accent-blue/15 hover:text-accent-blue"
+                title={`Filtrer par #${tag}`}
               >
                 {tag}
-              </span>
+              </button>
             ))}
           </div>
           <div className="ml-auto flex flex-shrink-0 items-center gap-2 text-text-muted">
+            {article.discussion_url && (
+              <span title="Discussion disponible (HN / Reddit / Lobsters)">
+                <MessageSquare className="h-3.5 w-3.5 text-text-muted/80" aria-label="Discussion" />
+              </span>
+            )}
             {article.user_feedback === 1 && (
               <ThumbsUp className="h-3.5 w-3.5 text-accent-green" aria-label="Aimé" />
             )}

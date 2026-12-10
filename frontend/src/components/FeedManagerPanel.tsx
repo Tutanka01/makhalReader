@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from 'react'
-import { X, Plus, Upload, Download, Rss, Loader2, Trash2, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { X, Plus, Upload, Download, Rss, Loader2, Trash2, AlertCircle, CheckCircle2, Pencil, Check } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { fr } from 'date-fns/locale'
 import type { Feed } from '../types'
@@ -9,6 +9,7 @@ interface FeedManagerPanelProps {
   onClose: () => void
   feeds: Feed[]
   onFeedsChange: () => void
+  onSelectFeed?: (feedId: number) => void
 }
 
 function escapeXml(s: string) {
@@ -35,11 +36,12 @@ function exportOPML(feeds: Feed[]) {
 }
 
 function isHealthy(feed: Feed) {
+  if ((feed.consecutive_failures ?? 0) > 0) return false
   if (!feed.last_fetched) return false
   return Date.now() - new Date(feed.last_fetched).getTime() < 7 * 86_400_000
 }
 
-export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange }: FeedManagerPanelProps) {
+export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange, onSelectFeed }: FeedManagerPanelProps) {
   const [addUrl, setAddUrl] = useState('')
   const [addName, setAddName] = useState('')
   const [addCategory, setAddCategory] = useState('')
@@ -47,12 +49,37 @@ export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange }: FeedMa
   const [addError, setAddError] = useState('')
   const [deletingId, setDeletingId] = useState<number | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editCategory, setEditCategory] = useState('')
+  const [sortMode, setSortMode] = useState<'category' | 'roi' | 'errors'>('category')
   const confirmTimers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
   const [importMsg, setImportMsg] = useState('')
 
   const categories = [...new Set(feeds.map(f => f.category))].sort()
+  const brokenCount = useMemo(() => feeds.filter(f => (f.consecutive_failures ?? 0) > 0).length, [feeds])
+
+  const sortedFlatFeeds = useMemo(() => {
+    const copy = [...feeds]
+    if (sortMode === 'roi') {
+      copy.sort((a, b) => (b.avg_score ?? -1) - (a.avg_score ?? -1))
+    } else if (sortMode === 'errors') {
+      copy.sort((a, b) => (b.consecutive_failures ?? 0) - (a.consecutive_failures ?? 0))
+    }
+    return copy
+  }, [feeds, sortMode])
+
+  const handleSaveEdit = async (feedId: number) => {
+    const resp = await fetch(`/api/feeds/${feedId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: editName.trim(), category: editCategory.trim() }),
+    })
+    if (resp.ok) onFeedsChange()
+    setEditingId(null)
+  }
 
   const handleAdd = async () => {
     if (!addUrl.trim()) return
@@ -201,73 +228,189 @@ export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange }: FeedMa
           </div>
         )}
 
+        {/* Sort / ROI bar */}
+        <div className="flex items-center gap-1 border-b border-border-subtle bg-bg-base/60 px-3 py-2">
+          {([
+            ['category', 'Catégories'],
+            ['roi', 'Signal / ROI'],
+            ['errors', brokenCount > 0 ? `Erreurs (${brokenCount})` : 'Santé'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setSortMode(key)}
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                sortMode === key
+                  ? 'bg-accent-blue/15 text-accent-blue'
+                  : 'text-text-muted hover:bg-bg-hover hover:text-text-primary'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         {/* Feed list */}
         <div className="flex-1 overflow-y-auto">
-          {categories.map(category => (
-            <div key={category}>
+          {(sortMode === 'category'
+            ? categories.map(category => ({ key: category, title: category, list: feeds.filter(f => f.category === category) }))
+            : [{ key: sortMode, title: sortMode === 'roi' ? 'Trié par score moyen IA' : 'Trié par erreurs récentes', list: sortedFlatFeeds }]
+          ).map(group => (
+            <div key={group.key}>
               <div className="px-4 py-1.5 bg-bg-elevated border-b border-border-subtle">
                 <span className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">
-                  {category}
+                  {group.title}
                 </span>
               </div>
-              {feeds.filter(f => f.category === category).map(feed => {
+              {group.list.map(feed => {
                 const healthy = isHealthy(feed)
+                const hasError = (feed.consecutive_failures ?? 0) > 0
                 const isConfirming = confirmDeleteId === feed.id
                 const isDeleting = deletingId === feed.id
+                const isEditing = editingId === feed.id
+                const signalRatio =
+                  feed.article_count && feed.article_count > 0 && feed.high_signal_count != null
+                    ? Math.round((feed.high_signal_count / feed.article_count) * 100)
+                    : null
+
                 return (
                   <div
                     key={feed.id}
-                    className="flex items-center gap-3 px-4 py-2.5 border-b border-border-subtle hover:bg-bg-hover transition-colors group"
+                    className="flex items-center gap-2.5 px-4 py-2.5 border-b border-border-subtle hover:bg-bg-hover transition-colors group"
                   >
                     {/* Health dot */}
                     <div
-                      className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${healthy ? 'bg-accent-green' : 'bg-accent-red/60'}`}
-                      title={healthy ? 'Actif' : 'Aucun article récent'}
+                      className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${hasError ? 'bg-accent-red' : healthy ? 'bg-accent-green' : 'bg-accent-yellow/70'}`}
+                      title={hasError ? (feed.last_error || 'Erreur de fetch') : healthy ? 'Actif' : 'Aucun fetch récent'}
                     />
 
-                    <div className="flex-1 min-w-0">
-                      <p className="text-xs font-medium text-text-primary truncate">{feed.name}</p>
-                      <div className="flex items-center gap-2 mt-0.5">
-                        {feed.article_count !== undefined && (
-                          <span className="text-[10px] text-text-muted">
-                            {feed.article_count} articles
-                          </span>
-                        )}
-                        {feed.last_fetched && (
-                          <span className="text-[10px] text-text-muted">
-                            · {formatDistanceToNow(new Date(feed.last_fetched), { addSuffix: true, locale: fr })}
-                          </span>
-                        )}
-                        {!healthy && !feed.last_fetched && (
-                          <span className="flex items-center gap-0.5 text-[10px] text-accent-red/70">
-                            <AlertCircle className="w-2.5 h-2.5" />
-                            Jamais lu
-                          </span>
-                        )}
+                    {isEditing ? (
+                      <div className="flex flex-1 flex-col gap-1.5">
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={e => setEditName(e.target.value)}
+                          className="rounded border border-border-default bg-bg-elevated px-2 py-1 text-xs text-text-primary outline-none focus:border-accent-blue/50"
+                        />
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={editCategory}
+                            onChange={e => setEditCategory(e.target.value)}
+                            className="min-w-0 flex-1 rounded border border-border-default bg-bg-elevated px-2 py-1 text-xs text-text-primary outline-none focus:border-accent-blue/50"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveEdit(feed.id)}
+                            className="rounded bg-accent-blue px-2 py-1 text-xs font-medium text-on-accent"
+                            title="Enregistrer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            className="rounded px-1.5 py-1 text-xs text-text-muted hover:bg-bg-elevated"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onSelectFeed) {
+                                onSelectFeed(feed.id)
+                                onClose()
+                              }
+                            }}
+                            className="truncate text-left text-xs font-medium text-text-primary transition-colors hover:text-accent-blue"
+                            title="Filtrer les articles de cette source"
+                          >
+                            {feed.name}
+                          </button>
+                          {feed.avg_score != null && (
+                            <span
+                              className={`flex-shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                                feed.avg_score >= 7
+                                  ? 'bg-accent-green/15 text-accent-green'
+                                  : feed.avg_score >= 5.5
+                                  ? 'bg-accent-yellow/15 text-accent-yellow'
+                                  : 'bg-accent-red/12 text-accent-red'
+                              }`}
+                              title={signalRatio != null ? `${signalRatio}% des articles ≥ 7` : 'Score IA moyen'}
+                            >
+                              {feed.avg_score.toFixed(1)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                          {feed.article_count !== undefined && (
+                            <span className="text-[10px] text-text-muted">
+                              {feed.article_count} art.{feed.unread_count ? ` (${feed.unread_count} non lus)` : ''}
+                            </span>
+                          )}
+                          {signalRatio !== null && feed.article_count! >= 3 && (
+                            <span className="text-[10px] text-text-muted">
+                              · {signalRatio}% signal
+                            </span>
+                          )}
+                          {feed.last_fetched && !hasError && (
+                            <span className="text-[10px] text-text-muted">
+                              · {formatDistanceToNow(new Date(feed.last_fetched), { addSuffix: true, locale: fr })}
+                            </span>
+                          )}
+                          {hasError && (
+                            <span className="flex items-center gap-0.5 text-[10px] text-accent-red" title={feed.last_error || ''}>
+                              <AlertCircle className="w-2.5 h-2.5 flex-shrink-0" />
+                              {feed.last_error?.slice(0, 36) || `Échec (${feed.consecutive_failures}×)`}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
-                    {/* Delete button */}
-                    <button
-                      onClick={() => handleDelete(feed.id)}
-                      disabled={isDeleting}
-                      className={`
-                        flex items-center gap-1 rounded-md transition-all duration-150 text-[11px] font-medium flex-shrink-0
-                        ${isConfirming
-                          ? 'bg-accent-red/12 px-2.5 py-1.5 text-accent-red ring-1 ring-accent-red/40 hover:bg-accent-red/20'
-                          : 'p-2 text-text-muted hover:bg-bg-elevated hover:text-accent-red focus-visible:opacity-100 can-hover:opacity-0 group-hover:opacity-100'
-                        }
-                      `}
-                      title={isConfirming ? 'Confirmer la suppression' : 'Supprimer'}
-                      aria-label={isConfirming ? `Confirmer la suppression de ${feed.name}` : `Supprimer ${feed.name}`}
-                    >
-                      {isDeleting ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="w-3.5 h-3.5 flex-shrink-0" />
-                      )}
-                      {isConfirming && <span>Supprimer ?</span>}
-                    </button>
+                    {/* Edit & Delete buttons */}
+                    {!isEditing && (
+                      <div className="flex items-center gap-0.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(feed.id)
+                            setEditName(feed.name)
+                            setEditCategory(feed.category)
+                          }}
+                          className="rounded-md p-1.5 text-text-muted transition-all hover:bg-bg-elevated hover:text-text-primary can-hover:opacity-0 group-hover:opacity-100"
+                          title="Modifier"
+                          aria-label={`Modifier ${feed.name}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleDelete(feed.id)}
+                          disabled={isDeleting}
+                          className={`
+                            flex items-center gap-1 rounded-md transition-all duration-150 text-[11px] font-medium flex-shrink-0
+                            ${isConfirming
+                              ? 'bg-accent-red/12 px-2.5 py-1.5 text-accent-red ring-1 ring-accent-red/40 hover:bg-accent-red/20'
+                              : 'p-1.5 text-text-muted hover:bg-bg-elevated hover:text-accent-red focus-visible:opacity-100 can-hover:opacity-0 group-hover:opacity-100'
+                            }
+                          `}
+                          title={isConfirming ? 'Confirmer la suppression' : 'Supprimer'}
+                          aria-label={isConfirming ? `Confirmer la suppression de ${feed.name}` : `Supprimer ${feed.name}`}
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5 flex-shrink-0" />
+                          )}
+                          {isConfirming && <span>Supprimer ?</span>}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )
               })}
@@ -278,7 +421,7 @@ export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange }: FeedMa
         {/* Add feed form */}
         <div className="flex-shrink-0 border-t border-border-default bg-bg-surface px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4">
           <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-2.5">
-            Ajouter une source
+            Ajouter une source (auto-détection RSS)
           </p>
           <div className="space-y-2">
             <input
@@ -286,7 +429,7 @@ export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange }: FeedMa
               value={addUrl}
               onChange={e => setAddUrl(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && handleAdd()}
-              placeholder="https://example.com/feed.xml"
+              placeholder="https://blog.exemple.com ou URL du flux…"
               className="w-full bg-bg-elevated border border-border-default rounded-lg px-3 py-2 text-xs text-text-primary placeholder-text-muted outline-none focus:border-accent-blue/50 focus:ring-1 focus:ring-accent-blue/20 transition-all"
             />
             <div className="flex gap-2">

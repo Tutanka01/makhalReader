@@ -1,4 +1,5 @@
-import { ArrowUpRight, Check, Hash, Lightbulb } from 'lucide-react'
+import { useState } from 'react'
+import { ArrowUpRight, Check, CheckCheck, Hash, Lightbulb } from 'lucide-react'
 import type { BriefingArticle, BriefingSection as Section } from '../../types'
 import { topTags } from './format'
 import { ScoreBadge } from '../ui'
@@ -8,10 +9,13 @@ interface Props {
   articles: Record<string, BriefingArticle>
   index: number
   onOpen: (id: number) => void
+  onMarkSectionRead?: (ids: number[]) => void
 }
 
-export function BriefingSection({ section, articles, index, onOpen }: Props) {
+export function BriefingSection({ section, articles, index, onOpen, onMarkSectionRead }: Props) {
+  const [markedAll, setMarkedAll] = useState(false)
   const linked = section.article_ids.map((id) => articles[String(id)]).filter(Boolean)
+  const unreadIds = linked.filter(a => !a.read_at).map(a => a.id)
   const tags = topTags(linked)
 
   return (
@@ -30,9 +34,31 @@ export function BriefingSection({ section, articles, index, onOpen }: Props) {
                 {section.title}
               </h2>
               {linked.length > 0 && (
-                <span className="flex-shrink-0 text-xs text-text-muted">
-                  {linked.length} source{linked.length > 1 ? 's' : ''}
-                </span>
+                <div className="flex flex-shrink-0 items-center gap-2">
+                  <span className="text-xs text-text-muted">
+                    {linked.length} source{linked.length > 1 ? 's' : ''}
+                  </span>
+                  {onMarkSectionRead && unreadIds.length > 0 && !markedAll && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMarkedAll(true)
+                        onMarkSectionRead(unreadIds)
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-border-default px-2 py-0.5 text-[11px] font-medium text-text-secondary transition-colors hover:border-accent-green/40 hover:text-accent-green"
+                      title="Marquer tous les articles de ce thème comme lus"
+                    >
+                      <CheckCheck className="h-3 w-3" />
+                      Tout lu
+                    </button>
+                  )}
+                  {markedAll && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-accent-green">
+                      <Check className="h-3 w-3" />
+                      Lu
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 

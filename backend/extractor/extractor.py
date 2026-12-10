@@ -118,6 +118,8 @@ ARXIV_ABS_RE = re.compile(
 )
 SUBSTACK_HOST_RE = re.compile(r"(^|\.)substack\.com$", re.I)
 REDDIT_HOST_RE = re.compile(r"(^|\.)reddit\.com$", re.I)
+GITHUB_RELEASE_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/releases/tag/([^/?#]+)", re.I)
+REDDIT_MEDIA_HOSTS = frozenset({"i.redd.it", "v.redd.it", "preview.redd.it", "i.imgur.com"})
 
 
 def arxiv_paper_id(url: str) -> Optional[str]:
@@ -213,6 +215,7 @@ class ExtractResponse(BaseModel):
     read_time_minutes: int = 1
     extraction_failed: bool = False
     canonical_url: Optional[str] = None  # from <link rel="canonical"> in the page HTML
+    discussion_url: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -554,8 +557,47 @@ def extract_reddit_rss_context(req: ExtractRequest) -> dict:
     }
 
 
+def is_github_release_url(url: str) -> bool:
+    return bool(GITHUB_RELEASE_RE.match((url or "").strip()))
+
+
+def extract_github_release(html: str, url: str) -> dict:
+    """Structured extraction for GitHub Release pages (preserves changelog markup cleanly)."""
+    m = GITHUB_RELEASE_RE.match((url or "").strip())
+    if not m:
+        return {}
+    owner, repo, tag = m.group(1), m.group(2), m.group(3)
+    try:
+        soup = BeautifulSoup(html, "html.parser")
+        body = soup.find("div", class_=re.compile(r"\bmarkdown-body\b"))
+        if not body:
+            return {}
+        title_el = soup.find("h1")
+        raw_title = title_el.get_text(separator=" ", strip=True) if title_el else ""
+        title = raw_title if raw_title and len(raw_title) >= 3 else f"{owner}/{repo} {tag}"
+        if repo.lower() not in title.lower():
+            title = f"{owner}/{repo} — {title}"
+        body_html = clean_readability_html(body.decode_contents(), url)
+        body_text = html_to_text(body_html)
+        if len(body_text) < 40:
+            return {}
+        return {
+            "title": title,
+            "text": body_text,
+            "author": owner,
+            "raw_html": body_html,
+        }
+    except Exception:
+        return {}
+
+
 async def extract_reddit_from_json(client: httpx.AsyncClient, req: ExtractRequest) -> dict:
-    """Extract post metadata/body from Reddit's public JSON endpoint."""
+    """Extract post metadata/body from Reddit's public JSON endpoint.
+
+    When a Reddit post links to an external technical article, follow the
+    outbound link to extract the full article and append the Reddit discussion
+    excerpts so the reader gets both the source material and community signal.
+    """
     json_url = reddit_json_url(req.url)
     if not json_url:
         return {}
@@ -585,20 +627,7 @@ async def extract_reddit_from_json(client: httpx.AsyncClient, req: ExtractReques
     permalink = post.get("permalink") or ""
     if permalink.startswith("/"):
         permalink = f"https://www.reddit.com{permalink}"
-
-    is_external = outbound_url and is_reddit_url(req.url) and not is_reddit_url(outbound_url)
-    lines = [
-        f"Reddit post from r/{subreddit}." if subreddit else "Reddit post.",
-        f"Title: {title}" if title else "",
-        f"Author: u/{author}" if author else "",
-        f"Score: {score}" if score is not None else "",
-        f"Comments: {comments}" if comments is not None else "",
-        f"Flair: {flair}" if flair else "",
-        f"Post URL: {permalink or req.url}",
-        f"External link: {outbound_url}" if is_external else "",
-    ]
-    if selftext:
-        lines.append(f"Post body:\n{selftext[:3000]}")
+    discussion_url = permalink or req.url
 
     top_comments: list[str] = []
     try:
@@ -613,6 +642,58 @@ async def extract_reddit_from_json(client: httpx.AsyncClient, req: ExtractReques
                 break
     except Exception:
         pass
+
+    outbound_host = (urlparse(outbound_url).netloc or "").lower()
+    is_external = (
+        outbound_url.startswith(("http://", "https://"))
+        and is_reddit_url(req.url)
+        and not is_reddit_url(outbound_url)
+        and outbound_host not in REDDIT_MEDIA_HOSTS
+    )
+
+    if is_external and not selftext.strip():
+        ext_html = await fetch_url(client, outbound_url)
+        if ext_html:
+            ext = best_extraction(ext_html, outbound_url)
+            ext_text = ext.get("text") or ""
+            if len(ext_text) >= MIN_CONTENT_LENGTH:
+                images = extract_images_from_html(ext_html, outbound_url)
+                og_image = extract_og_image(ext_html, outbound_url)
+                if og_image:
+                    images = [og_image] + [u for u in images if u != og_image]
+                comment_html = ""
+                comment_text = ""
+                if top_comments:
+                    items = "".join(f"<li>{html_lib.escape(c.lstrip('- '))}</li>" for c in top_comments)
+                    comment_html = (
+                        f'<aside class="reddit-discussion">'
+                        f'<p><strong>Discussion r/{html_lib.escape(subreddit)}</strong> '
+                        f'({score or 0} pts · {comments or 0} commentaires) — '
+                        f'<a href="{html_lib.escape(discussion_url)}" target="_blank" rel="noopener noreferrer">Ouvrir le thread</a></p>'
+                        f'<ul>{items}</ul></aside>'
+                    )
+                    comment_text = f"\n\nReddit discussion (r/{subreddit}, score {score}, {comments} comments):\n" + "\n".join(top_comments)
+                return {
+                    "title": ext.get("title") or title or None,
+                    "text": ext_text + comment_text,
+                    "author": ext.get("author") or author,
+                    "raw_html": (ext.get("raw_html") or "") + comment_html,
+                    "images": images[:10],
+                    "discussion_url": discussion_url,
+                }
+
+    lines = [
+        f"Reddit post from r/{subreddit}." if subreddit else "Reddit post.",
+        f"Title: {title}" if title else "",
+        f"Author: u/{author}" if author else "",
+        f"Score: {score}" if score is not None else "",
+        f"Comments: {comments}" if comments is not None else "",
+        f"Flair: {flair}" if flair else "",
+        f"Post URL: {discussion_url}",
+        f"External link: {outbound_url}" if is_external else "",
+    ]
+    if selftext:
+        lines.append(f"Post body:\n{selftext[:3000]}")
     if top_comments:
         lines.append("Top comment excerpts:\n" + "\n".join(top_comments))
 
@@ -630,6 +711,7 @@ async def extract_reddit_from_json(client: httpx.AsyncClient, req: ExtractReques
         "text": text,
         "author": author,
         "raw_html": content_html,
+        "discussion_url": discussion_url,
     }
 
 
@@ -965,17 +1047,23 @@ async def extract(req: ExtractRequest) -> ExtractResponse:
                     title=final_title,
                     content_html=content_html,
                     content_text=content_text,
-                    images=[],
+                    images=reddit_data.get("images", [])[:10],
                     author=author,
                     read_time_minutes=estimate_read_time(content_text or ""),
                     extraction_failed=len(content_text or "") < MIN_CONTENT_LENGTH,
                     canonical_url=None,
+                    discussion_url=reddit_data.get("discussion_url") or req.url,
                 )
 
         # ── Strategy 1: direct fetch ──────────────────────────────────────
         html = await fetch_url(client, req.url)
         if html:
-            extracted = best_extraction(html, req.url)
+            if is_github_release_url(req.url):
+                extracted = extract_github_release(html, req.url)
+            else:
+                extracted = {}
+            if not extracted:
+                extracted = best_extraction(html, req.url)
             content_text = extracted.get("text")
             content_html = extracted.get("raw_html")
             extracted_title = extracted.get("title")

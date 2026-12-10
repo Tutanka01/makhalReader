@@ -1,12 +1,26 @@
-import { BarChart2, Keyboard, LogOut, Moon, Newspaper, Radar, Settings2, Sparkles, Sun } from 'lucide-react'
+import {
+  BarChart2,
+  BookmarkPlus,
+  Highlighter,
+  Keyboard,
+  LogOut,
+  Moon,
+  Newspaper,
+  Radar,
+  Settings2,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+} from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Theme } from '../theme'
 
-export type AppView = 'briefing' | 'feed' | 'stats'
+export type AppView = 'briefing' | 'feed' | 'notes' | 'stats'
 
 const VIEWS: Array<{ value: AppView; label: string; icon: LucideIcon }> = [
-  { value: 'briefing', label: 'Briefing', icon: Sparkles },
   { value: 'feed', label: 'Articles', icon: Newspaper },
+  { value: 'briefing', label: 'Briefing', icon: Sparkles },
+  { value: 'notes', label: 'Notes', icon: Highlighter },
   { value: 'stats', label: 'Stats', icon: BarChart2 },
 ]
 
@@ -14,6 +28,8 @@ interface NavProps {
   view: AppView
   onViewChange: (v: AppView) => void
   onOpenFeedManager: () => void
+  onOpenScoringProfile?: () => void
+  onOpenCommandPalette?: () => void
   onOpenHelp?: () => void
   onLogout: () => void
   theme: Theme
@@ -68,7 +84,17 @@ function BrandMark({ size = 'md' }: { size?: 'sm' | 'md' }) {
 }
 
 /** Vertical rail (iPad and desktop): main views with labels, app-level actions below. */
-export function NavRail({ view, onViewChange, onOpenFeedManager, onOpenHelp, onLogout, theme, onToggleTheme }: NavProps) {
+export function NavRail({
+  view,
+  onViewChange,
+  onOpenFeedManager,
+  onOpenScoringProfile,
+  onOpenCommandPalette,
+  onOpenHelp,
+  onLogout,
+  theme,
+  onToggleTheme,
+}: NavProps) {
   return (
     <nav
       aria-label="Navigation principale"
@@ -109,6 +135,12 @@ export function NavRail({ view, onViewChange, onOpenFeedManager, onOpenHelp, onL
       </div>
 
       <div className="mt-auto flex flex-col items-center gap-1">
+        {onOpenCommandPalette && (
+          <ActionButton icon={BookmarkPlus} label="Palette / Sauvegarder URL  ⌘K" onClick={onOpenCommandPalette} />
+        )}
+        {onOpenScoringProfile && (
+          <ActionButton icon={SlidersHorizontal} label="Profil IA & Règles" onClick={onOpenScoringProfile} />
+        )}
         <ActionButton icon={Settings2} label="Gérer les sources" onClick={onOpenFeedManager} />
         <ActionButton
           icon={theme === 'light' ? Moon : Sun}
@@ -125,6 +157,8 @@ export function NavRail({ view, onViewChange, onOpenFeedManager, onOpenHelp, onL
 /** Phone header: brand + app-level actions. */
 export function MobileHeader({
   onOpenFeedManager,
+  onOpenScoringProfile,
+  onOpenCommandPalette,
   onLogout,
   theme,
   onToggleTheme,
@@ -136,6 +170,12 @@ export function MobileHeader({
         <h1 className="truncate text-[15px] font-semibold text-text-primary">MakhalReader</h1>
       </div>
       <div className="flex items-center gap-0.5">
+        {onOpenCommandPalette && (
+          <ActionButton icon={BookmarkPlus} label="Sauvegarder une URL" onClick={onOpenCommandPalette} />
+        )}
+        {onOpenScoringProfile && (
+          <ActionButton icon={SlidersHorizontal} label="Profil IA" onClick={onOpenScoringProfile} />
+        )}
         <ActionButton icon={Settings2} label="Gérer les sources" onClick={onOpenFeedManager} />
         <ActionButton
           icon={theme === 'light' ? Moon : Sun}

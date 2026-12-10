@@ -9,8 +9,14 @@ _HIGHLIGHT_COLORS = {"yellow", "green", "blue", "purple"}
 
 class FeedCreate(BaseModel):
     url: str
-    name: str
+    name: str = ""
     category: str = "General"
+
+
+class FeedUpdate(BaseModel):
+    name: Optional[str] = None
+    category: Optional[str] = None
+    active: Optional[bool] = None
 
 
 class FeedOut(BaseModel):
@@ -20,8 +26,21 @@ class FeedOut(BaseModel):
     category: str
     active: bool
     last_fetched: Optional[datetime] = None
+    last_error: Optional[str] = None
+    consecutive_failures: int = 0
+    http_status: Optional[int] = None
 
     model_config = {"from_attributes": True}
+
+
+class RelatedArticleOut(BaseModel):
+    id: int
+    title: str
+    url: str
+    feed_name: str = ""
+    score: Optional[float] = None
+    published_at: Optional[datetime] = None
+    created_at: datetime
 
 
 class ArticleOut(BaseModel):
@@ -29,6 +48,7 @@ class ArticleOut(BaseModel):
     feed_id: int
     title: str
     url: str
+    discussion_url: Optional[str] = None
     published_at: Optional[datetime] = None
     author: Optional[str] = None
     content_html: Optional[str] = None
@@ -57,6 +77,7 @@ class ArticleOut(BaseModel):
     summary_bullets: List[str] = []
     images: List[str] = []
     score_details: Dict[str, Any] = {}
+    related_articles: List[RelatedArticleOut] = []
 
     model_config = {"from_attributes": True}
 
@@ -86,6 +107,7 @@ class ArticleListItem(BaseModel):
     feed_id: int
     title: str
     url: str
+    discussion_url: Optional[str] = None
     published_at: Optional[datetime] = None
     score: Optional[float] = None
     score_details_json: str = "{}"
@@ -104,6 +126,7 @@ class ArticleListItem(BaseModel):
     score_attempts: int = 0
     next_score_attempt_at: Optional[datetime] = None
     scored_at: Optional[datetime] = None
+    search_snippet: Optional[str] = None
 
     # Computed fields
     tags: List[str] = []
@@ -131,6 +154,10 @@ class ArticleListItem(BaseModel):
 
 class FeedWithCount(FeedOut):
     article_count: int = 0
+    unread_count: int = 0
+    read_count: int = 0
+    avg_score: Optional[float] = None
+    high_signal_count: int = 0
 
 
 class BriefingOut(BaseModel):
@@ -177,6 +204,7 @@ class InternalArticleCreate(BaseModel):
     feed_id: int
     title: str
     url: str
+    discussion_url: Optional[str] = None
     published_at: Optional[datetime] = None
     author: Optional[str] = None
     content_html: Optional[str] = None
@@ -226,6 +254,67 @@ class InternalFeedFetched(BaseModel):
     fetched_at: Optional[datetime] = None
     entry_count: int = 0
     status: str = "parsed"
+    etag: Optional[str] = None
+    last_modified: Optional[str] = None
+    http_status: Optional[int] = None
+    error: Optional[str] = None
+
+
+class SaveUrlRequest(BaseModel):
+    url: str
+    bookmark: bool = True
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if not cleaned.startswith(("http://", "https://")):
+            raise ValueError("url must start with http:// or https://")
+        if len(cleaned) > 2048:
+            raise ValueError("url is too long")
+        return cleaned
+
+
+class BatchReadRequest(BaseModel):
+    article_ids: List[int]
+
+    @field_validator("article_ids")
+    @classmethod
+    def validate_ids(cls, v: List[int]) -> List[int]:
+        return [int(i) for i in v[:200] if int(i) > 0]
+
+
+class ScoringProfile(BaseModel):
+    high_value_topics: List[str] = []
+    low_value_topics: List[str] = []
+    boost_keywords: List[str] = []
+    mute_keywords: List[str] = []
+    custom_instructions: str = ""
+    updated_at: Optional[datetime] = None
+
+    @field_validator("high_value_topics", "low_value_topics", mode="before")
+    @classmethod
+    def clean_topics(cls, v: Any) -> List[str]:
+        if not isinstance(v, list):
+            return []
+        return [str(x).strip()[:220] for x in v[:20] if str(x).strip()]
+
+    @field_validator("boost_keywords", "mute_keywords", mode="before")
+    @classmethod
+    def clean_keywords(cls, v: Any) -> List[str]:
+        if not isinstance(v, list):
+            return []
+        out: List[str] = []
+        for x in v[:40]:
+            kw = str(x).strip().lower()[:60]
+            if kw and kw not in out:
+                out.append(kw)
+        return out
+
+    @field_validator("custom_instructions", mode="before")
+    @classmethod
+    def clean_instructions(cls, v: Any) -> str:
+        return str(v or "").strip()[:1000]
 
 
 # ---------------------------------------------------------------------------
@@ -281,21 +370,60 @@ class HighlightOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class HighlightWithArticleOut(HighlightOut):
+    article_title: str = ""
+    article_url: str = ""
+    feed_name: str = ""
+    article_score: Optional[float] = None
+
+
 # ---------------------------------------------------------------------------
 # Ask AI
 # ---------------------------------------------------------------------------
 
+class AskTurn(BaseModel):
+    role: str
+    content: str
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, v: str) -> str:
+        if v not in ("user", "assistant"):
+            raise ValueError("role must be user or assistant")
+        return v
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, v: str) -> str:
+        return str(v or "").strip()[:3000]
+
+
 class AskRequest(BaseModel):
     question: str
+    history: List[AskTurn] = []
+    selected_text: Optional[str] = None
 
     @field_validator("question")
     @classmethod
     def validate_question(cls, v: str) -> str:
         if not v.strip():
             raise ValueError("question cannot be empty")
-        if len(v) > 500:
-            raise ValueError("question must be ≤ 500 characters")
+        if len(v) > 800:
+            raise ValueError("question must be ≤ 800 characters")
         return v
+
+    @field_validator("history")
+    @classmethod
+    def limit_history(cls, v: List[AskTurn]) -> List[AskTurn]:
+        return [t for t in v[-10:] if t.content]
+
+    @field_validator("selected_text", mode="before")
+    @classmethod
+    def clean_selected_text(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        s = str(v).strip()[:2000]
+        return s or None
 
 
 # ---------------------------------------------------------------------------

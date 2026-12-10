@@ -7,13 +7,21 @@ interface Props {
   sidebarOpen?: boolean
   onToggleSidebar?: () => void
   onBack?: () => void
-  onRegenerate: () => void
+  onRegenerate: (hours?: number) => void
   regenerating: boolean
   /** Only a briefing that exists (or is being generated) can be regenerated. */
   showRegenerate: boolean
+  windowHours?: number
+  onWindowHoursChange?: (hours: number) => void
   mode: Mode
   onToggleMode: () => void
 }
+
+const WINDOWS = [
+  { hours: 24, label: '24h' },
+  { hours: 48, label: '48h' },
+  { hours: 168, label: '7j' },
+] as const
 
 export function BriefingToolbar({
   sidebarOpen,
@@ -22,6 +30,8 @@ export function BriefingToolbar({
   onRegenerate,
   regenerating,
   showRegenerate,
+  windowHours = 24,
+  onWindowHoursChange,
   mode,
   onToggleMode,
 }: Props) {
@@ -49,7 +59,27 @@ export function BriefingToolbar({
         </span>
       </div>
 
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1.5">
+        {mode === 'live' && onWindowHoursChange && (
+          <div className="flex rounded-md bg-bg-elevated/80 p-0.5 text-[11px]">
+            {WINDOWS.map(w => (
+              <button
+                key={w.hours}
+                type="button"
+                disabled={regenerating}
+                onClick={() => onWindowHoursChange(w.hours)}
+                className={`rounded px-2 py-1 font-medium transition-colors ${
+                  windowHours === w.hours
+                    ? 'bg-bg-surface text-text-primary shadow-sm'
+                    : 'text-text-muted hover:text-text-primary'
+                }`}
+              >
+                {w.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         <button
           onClick={onToggleMode}
           className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors hover:bg-bg-hover hover:text-text-primary touch:h-10 ${
@@ -63,7 +93,7 @@ export function BriefingToolbar({
 
         {showRegenerate && (
           <button
-            onClick={onRegenerate}
+            onClick={() => onRegenerate(windowHours)}
             disabled={regenerating}
             className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50 touch:h-10"
             title="Régénérer le briefing"

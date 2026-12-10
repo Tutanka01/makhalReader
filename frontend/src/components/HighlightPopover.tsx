@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { Sparkles, X } from 'lucide-react'
 
 const COLORS = [
   { id: 'yellow', label: 'Jaune',  dot: '#EAB308', bg: 'rgba(234,179,8,0.25)', border: 'rgba(234,179,8,0.6)' },
@@ -13,14 +13,15 @@ interface HighlightPopoverProps {
   position: { x: number; top: number; bottom: number }
   selectedText: string
   onSave: (color: string, note: string) => void
+  onAskAI?: (selectedText: string) => void
   onClose: () => void
 }
 
-const WIDTH = 260
+const WIDTH = 276
 const MARGIN = 10
 const GAP = 8   // gap between selection and popover
 
-export function HighlightPopover({ position, selectedText, onSave, onClose }: HighlightPopoverProps) {
+export function HighlightPopover({ position, selectedText, onSave, onAskAI, onClose }: HighlightPopoverProps) {
   const [color, setColor] = useState<string>('yellow')
   const [note, setNote] = useState('')
   const [showNote, setShowNote] = useState(false)
@@ -147,18 +148,29 @@ export function HighlightPopover({ position, selectedText, onSave, onClose }: Hi
           </div>
         )}
 
-        {/* Save button */}
-        <button
-          onClick={() => onSave(color, note)}
-          className="w-full py-2.5 text-xs font-semibold transition-colors"
-          style={{
-            background: selectedColor.bg,
-            color: selectedColor.dot,
-            borderTop: `1px solid ${selectedColor.border}`,
-          }}
-        >
-          Surligner
-        </button>
+        {/* Action row */}
+        <div className="flex border-t border-border-subtle">
+          <button
+            onClick={() => onSave(color, note)}
+            className="flex-1 py-2.5 text-xs font-semibold transition-colors"
+            style={{
+              background: selectedColor.bg,
+              color: selectedColor.dot,
+            }}
+          >
+            Surligner
+          </button>
+          {onAskAI && (
+            <button
+              onClick={() => onAskAI(selectedText)}
+              className="flex items-center justify-center gap-1.5 border-l border-border-subtle bg-bg-elevated px-3 py-2.5 text-xs font-semibold text-accent-blue transition-colors hover:bg-bg-hover"
+              title="Demander à l'IA d'expliquer ce passage"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Expliquer
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )

@@ -9,6 +9,9 @@ interface Message {
 
 interface AskAIPanelProps {
   articleId: number
+  selectedText?: string | null
+  initialPrompt?: string | null
+  onClearSelection?: () => void
   onClose: () => void
 }
 
@@ -94,7 +97,13 @@ function MiniMarkdown({ text }: { text: string }) {
 
 // ── Component ────────────────────────────────────────────────────────────────
 
-export function AskAIPanel({ articleId, onClose }: AskAIPanelProps) {
+export function AskAIPanel({
+  articleId,
+  selectedText,
+  initialPrompt,
+  onClearSelection,
+  onClose,
+}: AskAIPanelProps) {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
@@ -102,6 +111,14 @@ export function AskAIPanel({ articleId, onClose }: AskAIPanelProps) {
   const [visible, setVisible] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const autoSubmittedRef = useRef<string | null>(null)
+
+  // Reset conversation when switching articles
+  useEffect(() => {
+    setMessages([])
+    setError(null)
+    autoSubmittedRef.current = null
+  }, [articleId])
 
   // Entrance animation
   useEffect(() => {
@@ -122,17 +139,19 @@ export function AskAIPanel({ articleId, onClose }: AskAIPanelProps) {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  const submit = async () => {
-    const q = input.trim()
+  const submitQuestion = async (rawQuestion: string, passage?: string | null) => {
+    const q = rawQuestion.trim()
     if (!q || loading) return
 
     setInput('')
     setError(null)
-    const userMsg: Message = { role: 'user', content: q }
-    setMessages(prev => [...prev, userMsg])
+    const history = messages
+      .filter(m => !m.streaming && m.content.trim())
+      .slice(-10)
+      .map(m => ({ role: m.role, content: m.content }))
 
-    const assistantMsg: Message = { role: 'assistant', content: '', streaming: true }
-    setMessages(prev => [...prev, assistantMsg])
+    const userMsg: Message = { role: 'user', content: q }
+    setMessages(prev => [...prev, userMsg, { role: 'assistant', content: '', streaming: true }])
     setLoading(true)
 
     try {
@@ -140,7 +159,11 @@ export function AskAIPanel({ articleId, onClose }: AskAIPanelProps) {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: q }),
+        body: JSON.stringify({
+          question: q,
+          history,
+          selected_text: passage || undefined,
+        }),
       })
 
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
@@ -189,6 +212,16 @@ export function AskAIPanel({ articleId, onClose }: AskAIPanelProps) {
     }
   }
 
+  const submit = () => submitQuestion(input, selectedText)
+
+  useEffect(() => {
+    if (!initialPrompt) return
+    const key = `${articleId}:${selectedText || ''}:${initialPrompt}`
+    if (autoSubmittedRef.current === key) return
+    autoSubmittedRef.current = key
+    submitQuestion(initialPrompt, selectedText)
+  }, [articleId, initialPrompt, selectedText])
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() }
     if (e.key === 'Escape') { e.stopPropagation(); onClose() }
@@ -229,6 +262,25 @@ export function AskAIPanel({ articleId, onClose }: AskAIPanelProps) {
           <X className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Selected passage context banner */}
+      {selectedText && (
+        <div className="flex items-start gap-2 border-b border-border-subtle bg-accent-blue/[0.06] px-4 py-2 text-xs">
+          <p className="line-clamp-2 flex-1 italic text-text-secondary">
+            « {selectedText} »
+          </p>
+          {onClearSelection && (
+            <button
+              type="button"
+              onClick={onClearSelection}
+              className="rounded p-0.5 text-text-muted hover:text-text-primary"
+              title="Retirer le passage sélectionné"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Messages area */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 min-h-0">

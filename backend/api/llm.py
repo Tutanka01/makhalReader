@@ -67,7 +67,7 @@ def extract_json(text: str) -> Optional[dict]:
 async def complete_json(
     messages: list[dict],
     *,
-    max_tokens: int = 1500,
+    max_tokens: int = 4096,
     temperature: float = 0.3,
 ) -> Optional[dict]:
     """Run one non-streaming chat completion and return the parsed JSON object, or None."""
@@ -78,16 +78,19 @@ async def complete_json(
                 headers = {"Content-Type": "application/json", "X-Title": "MakhalReader"}
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
+                payload: dict = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                    "response_format": {"type": "json_object"},
+                }
+                if "openrouter.ai" in url.lower():
+                    payload["reasoning"] = {"effort": "low"}
                 resp = await client.post(
                     url,
                     headers=headers,
-                    json={
-                        "model": model,
-                        "messages": messages,
-                        "temperature": temperature,
-                        "max_tokens": max_tokens,
-                        "response_format": {"type": "json_object"},
-                    },
+                    json=payload,
                 )
                 if not resp.is_success:
                     print(f"[briefing] LLM endpoint error {resp.status_code}: {resp.text[:300]}")

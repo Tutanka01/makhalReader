@@ -2,8 +2,12 @@ import { useEffect, useState, useCallback, useRef } from 'react'
 import { ArticleList } from './components/ArticleList'
 import { BriefingView } from './components/briefing/BriefingView'
 import type { BriefingMode } from './components/briefing/BriefingView'
+import { HighlightsView } from './components/HighlightsView'
 import { ReaderView } from './components/ReaderView'
 import { FeedManagerPanel } from './components/FeedManagerPanel'
+import { CommandPalette } from './components/CommandPalette'
+import { ScoringProfileModal } from './components/ScoringProfileModal'
+import { filterForMission, type MissionKey } from './components/MissionSelect'
 import { OfflineBanner } from './components/OfflineBanner'
 import { LoginView } from './components/LoginView'
 import { StatsView } from './components/StatsView'
@@ -73,24 +77,78 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
 }
 
+function readInitialUrlState(): { view: AppView; articleId: number | null; tag: string | null } {
+  try {
+    const params = new URLSearchParams(window.location.search)
+    const rawView = params.get('view')
+    const view: AppView =
+      rawView === 'briefing' || rawView === 'notes' || rawView === 'stats' || rawView === 'feed'
+        ? rawView
+        : 'feed'
+    const rawArticle = params.get('article')
+    const parsedId = rawArticle ? parseInt(rawArticle, 10) : NaN
+    const articleId = Number.isFinite(parsedId) && parsedId > 0 ? parsedId : null
+    const tag = params.get('tag')?.trim() || null
+    return { view, articleId, tag }
+  } catch {
+    return { view: 'feed', articleId: null, tag: null }
+  }
+}
+
 function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
   const layout = useLayout()
   const { theme, toggleTheme } = useTheme()
+  const initialUrl = useRef(readInitialUrlState()).current
   const [feeds, setFeeds] = useState<Feed[]>([])
   // Compact/medium: the reader covers the list while an article is open.
-  const [readerOpen, setReaderOpen] = useState(false)
+  const [readerOpen, setReaderOpen] = useState(Boolean(initialUrl.articleId))
   // Wide: the list pane is pinned next to the reader (toggle with `[`).
   const [sidebarOpen, setSidebarOpen] = useState(true)
   // Medium with an article open: the list slides over the reader on demand.
   const [listOverlayOpen, setListOverlayOpen] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
   const [feedManagerOpen, setFeedManagerOpen] = useState(false)
-  const [appView, setAppView] = useState<AppView>('feed')
+  const [scoringProfileOpen, setScoringProfileOpen] = useState(false)
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const [appView, setAppView] = useState<AppView>(initialUrl.view)
   const [briefingMode, setBriefingMode] = useState<BriefingMode>('live')
   const toggleBriefingMode = useCallback(() => {
     setBriefingMode(m => (m === 'live' ? 'history' : 'live'))
   }, [])
-  const { selectedId, setSelectedId, markRead, markUnread, toggleBookmark, articles, searchResults } = useArticlesStore()
+  const {
+    selectedId,
+    setSelectedId,
+    markRead,
+    markUnread,
+    toggleBookmark,
+    submitFeedback,
+    saveUrl,
+    setFilter,
+    filter,
+    articles,
+    searchResults,
+  } = useArticlesStore()
+
+  // Apply URL initial article & tag once
+  useEffect(() => {
+    if (initialUrl.articleId) setSelectedId(initialUrl.articleId)
+    if (initialUrl.tag) setFilter({ tag: initialUrl.tag, status: 'all' })
+  }, [])
+
+  // Keep lightweight URL query in sync for refresh / deep-linking
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams()
+      if (appView !== 'feed') params.set('view', appView)
+      if (appView === 'feed' && selectedId) params.set('article', String(selectedId))
+      if (filter.tag) params.set('tag', filter.tag)
+      const qs = params.toString()
+      const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        window.history.replaceState(window.history.state, '', nextUrl)
+      }
+    } catch {}
+  }, [appView, selectedId, filter.tag])
 
   useSSE(onLogout)
   const isOnline = useOnlineStatus()
@@ -162,11 +220,42 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
   const selectedListItem =
     articles.find(a => a.id === selectedId) ?? searchResults.find(a => a.id === selectedId)
 
+  const handleSelectTag = useCallback((tag: string) => {
+    setFilter({ tag, feedId: null, status: 'all' })
+    setAppView('feed')
+    if (stacked) setReaderOpen(false)
+  }, [setFilter, stacked])
+
+  const handleSelectFeed = useCallback((feedId: number) => {
+    setFilter({ feedId, category: null, tag: null, bookmarked: false, status: 'all' })
+    setAppView('feed')
+    if (stacked) setReaderOpen(false)
+  }, [setFilter, stacked])
+
+  const handleSelectMission = useCallback((mission: MissionKey) => {
+    setFilter({ ...filterForMission(mission), tag: null, feedId: null })
+    setAppView('feed')
+    if (stacked) setReaderOpen(false)
+  }, [setFilter, stacked])
+
+  const handleSaveUrl = useCallback(async (url: string) => {
+    const saved = await saveUrl(url, true)
+    if (saved) {
+      handleSelectArticle(saved.id)
+    }
+  }, [saveUrl, handleSelectArticle])
+
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Cmd/Ctrl+K works even from inside inputs
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCommandPaletteOpen(v => !v)
+        return
+      }
       if (isTypingTarget(e.target)) return
-      // Leave browser/OS shortcuts (⌘R, Ctrl+B, …) alone.
+      // Leave other browser/OS shortcuts (⌘R, Ctrl+B, …) alone.
       if (e.metaKey || e.ctrlKey || e.altKey) return
 
       const index = articles.findIndex(a => a.id === selectedId)
@@ -174,6 +263,18 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
       switch (e.key) {
         case '[':
           toggleListPane()
+          break
+        case '1':
+          setAppView('feed')
+          break
+        case '2':
+          setAppView('briefing')
+          break
+        case '3':
+          setAppView('notes')
+          break
+        case '4':
+          setAppView('stats')
           break
         case 'j':
           if (index < articles.length - 1) {
@@ -197,6 +298,25 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
         case 'b':
           if (selectedId) toggleBookmark(selectedId)
           break
+        case 'u': {
+          if (selectedId) {
+            const article = articles.find(a => a.id === selectedId)
+            submitFeedback(selectedId, article?.user_feedback === 1 ? 0 : 1)
+          }
+          break
+        }
+        case 'd': {
+          if (selectedId) {
+            const article = articles.find(a => a.id === selectedId)
+            submitFeedback(selectedId, article?.user_feedback === -1 ? 0 : -1)
+          }
+          break
+        }
+        case 'a':
+          if (selectedId && appView === 'feed') {
+            window.dispatchEvent(new CustomEvent('makhal:toggle-ask'))
+          }
+          break
         case 'o': {
           if (selectedId) {
             const article = articles.find(a => a.id === selectedId)
@@ -205,7 +325,9 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
           break
         }
         case 'Escape':
-          if (showHelp) setShowHelp(false)
+          if (commandPaletteOpen) setCommandPaletteOpen(false)
+          else if (scoringProfileOpen) setScoringProfileOpen(false)
+          else if (showHelp) setShowHelp(false)
           else if (listOverlayOpen) setListOverlayOpen(false)
           else if (stacked && readerOpen) handleBack()
           break
@@ -218,8 +340,9 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [
-    selectedId, articles, handleSelectArticle, markRead, markUnread, toggleBookmark,
-    toggleListPane, showHelp, listOverlayOpen, stacked, readerOpen, handleBack,
+    selectedId, articles, appView, handleSelectArticle, markRead, markUnread, toggleBookmark,
+    submitFeedback, toggleListPane, showHelp, listOverlayOpen, stacked, readerOpen, handleBack,
+    commandPaletteOpen, scoringProfileOpen,
   ])
 
   // ── List pane placement. The list stays mounted in every mode so its scroll
@@ -248,6 +371,8 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
     mainContent = (
       <BriefingView onOpen={handleSelectArticle} mode={briefingMode} onToggleMode={toggleBriefingMode} />
     )
+  } else if (appView === 'notes') {
+    mainContent = <HighlightsView onOpenArticle={handleSelectArticle} />
   } else if (appView === 'stats') {
     mainContent = <StatsView onClose={() => setAppView('feed')} />
   } else if (readerVisible && selectedId !== null) {
@@ -261,6 +386,8 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
         onToggleList={layout === 'compact' ? undefined : toggleListPane}
         onNext={nextArticle ? handleNext : undefined}
         nextTitle={nextArticle?.title}
+        onSelectArticle={handleSelectArticle}
+        onSelectTag={handleSelectTag}
       />
     )
   } else if (!stacked) {
@@ -283,6 +410,26 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
         onClose={() => setFeedManagerOpen(false)}
         feeds={feeds}
         onFeedsChange={refreshFeeds}
+        onSelectFeed={handleSelectFeed}
+      />
+
+      <ScoringProfileModal
+        open={scoringProfileOpen}
+        onClose={() => setScoringProfileOpen(false)}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        feeds={feeds}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onChangeView={setAppView}
+        onSelectMission={handleSelectMission}
+        onSelectFeed={handleSelectFeed}
+        onSaveUrl={handleSaveUrl}
+        onOpenFeedManager={() => setFeedManagerOpen(true)}
+        onOpenScoringProfile={() => setScoringProfileOpen(true)}
       />
 
       {showHelp && <ShortcutsDialog onClose={() => setShowHelp(false)} />}
@@ -292,6 +439,8 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
           view={appView}
           onViewChange={setAppView}
           onOpenFeedManager={() => setFeedManagerOpen(true)}
+          onOpenScoringProfile={() => setScoringProfileOpen(true)}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenHelp={() => setShowHelp(true)}
           onLogout={onLogout}
           theme={theme}
@@ -303,6 +452,8 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
         {chromeVisible && (
           <MobileHeader
             onOpenFeedManager={() => setFeedManagerOpen(true)}
+            onOpenScoringProfile={() => setScoringProfileOpen(true)}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
             onLogout={onLogout}
             theme={theme}
             onToggleTheme={toggleTheme}

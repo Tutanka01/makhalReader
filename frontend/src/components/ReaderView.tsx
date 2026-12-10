@@ -8,13 +8,20 @@ import {
   ChevronRight,
   CircleCheck,
   ExternalLink,
+  Hash,
   Highlighter,
+  Layers,
   Link,
+  List,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
+  RotateCcw,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
+  X,
 } from 'lucide-react'
 import { isScorePending, useArticlesStore } from '../store/articles'
 import { useHighlightsStore } from '../store/highlights'
@@ -30,12 +37,17 @@ import { getArticleLenses } from '../lenses'
 import { pickHeroImage } from '../images'
 import { articleDate, hostLabel, longDate } from '../format'
 import { AXIS_MAX, cleanReason, parseScoreDetails, scoreAxes, scoreCaps, scoreConfidence } from '../scoreDetails'
+import { applyDomHighlights } from '../utils/domHighlights'
+import { detectCodeLanguage, highlightCode } from '../utils/syntaxHighlight'
 import {
   ReadingSettings,
+  getSavedAutoReadMode,
   getSavedFont,
   getSavedFontSize,
+  saveAutoReadMode,
   saveFont,
   saveFontSize,
+  type AutoReadMode,
   type ReaderFont,
 } from './ReadingSettings'
 
@@ -81,57 +93,42 @@ function getSelectionContext(container: HTMLElement): PendingSelection | null {
   }
 }
 
-/**
- * Find the first index of `search` in `html` that is in text content (not inside a tag).
- * Prevents matching inside href="..." or other attributes.
- */
-function findInTextContent(html: string, search: string, startFrom = 0): number {
-  let idx = startFrom
-  while (true) {
-    const found = html.indexOf(search, idx)
-    if (found === -1) return -1
-    // Is this inside a tag? Check if the last '<' before `found` has no closing '>' before `found`.
-    const before = html.slice(0, found)
-    const lastOpen = before.lastIndexOf('<')
-    const lastClose = before.lastIndexOf('>')
-    if (lastOpen <= lastClose) return found   // in text content ✓
-    idx = found + 1                           // inside a tag — skip
+// ── Scroll position memory (LRU 100 articles) ────────────────────────────
+
+const SCROLL_STORAGE_KEY = 'makhal_scroll_positions'
+
+function loadScrollRatio(articleId: number): number {
+  try {
+    const raw = localStorage.getItem(SCROLL_STORAGE_KEY)
+    if (!raw) return 0
+    const map = JSON.parse(raw) as Record<string, number>
+    const ratio = map[String(articleId)]
+    return typeof ratio === 'number' && ratio > 0.03 && ratio < 0.96 ? ratio : 0
+  } catch {
+    return 0
   }
 }
 
-/** Safely inject <mark> tags into HTML, only matching text content (never inside tag attributes). */
-function applyHighlights(html: string, highlights: Highlight[]): string {
-  if (!highlights.length) return html
-
-  let result = html
-
-  for (const h of highlights) {
-    if (result.includes(`data-hid="${h.id}"`)) continue
-
-    const text = h.selected_text
-    const markOpen = `<mark data-hid="${h.id}" class="highlight-${h.color}">`
-    const markClose = `</mark>`
-
-    let matchIdx = -1
-
-    // Try with prefix context (more specific — avoids wrong occurrence)
-    if (h.prefix_context) {
-      const prefix = h.prefix_context.slice(-8)
-      const prefixIdx = findInTextContent(result, prefix)
-      if (prefixIdx >= 0) {
-        matchIdx = findInTextContent(result, text, prefixIdx + prefix.length - 2)
-      }
+function saveScrollRatio(articleId: number, ratio: number) {
+  try {
+    const raw = localStorage.getItem(SCROLL_STORAGE_KEY)
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {}
+    delete map[String(articleId)]
+    if (ratio > 0.03 && ratio < 0.96) {
+      map[String(articleId)] = Math.round(ratio * 1000) / 1000
     }
-
-    // Fallback: first occurrence in text content
-    if (matchIdx === -1) matchIdx = findInTextContent(result, text)
-
-    if (matchIdx >= 0) {
-      result = result.slice(0, matchIdx) + markOpen + text + markClose + result.slice(matchIdx + text.length)
+    const keys = Object.keys(map)
+    if (keys.length > 100) {
+      for (const k of keys.slice(0, keys.length - 100)) delete map[k]
     }
-  }
+    localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify(map))
+  } catch {}
+}
 
-  return result
+interface TocItem {
+  id: string
+  text: string
+  level: 2 | 3
 }
 
 const NO_HIGHLIGHTS: Highlight[] = []
@@ -148,6 +145,8 @@ interface ReaderViewProps {
   onToggleList?: () => void
   onNext?: () => void
   nextTitle?: string
+  onSelectArticle?: (id: number) => void
+  onSelectTag?: (tag: string) => void
 }
 
 function isArxivUrl(url: string): boolean {
@@ -163,14 +162,32 @@ export function ReaderView({
   onToggleList,
   onNext,
   nextTitle,
+  onSelectArticle,
+  onSelectTag,
 }: ReaderViewProps) {
-  const { selectedArticle, fetchArticle, markRead, markUnread, toggleBookmark, submitFeedback } = useArticlesStore()
+  const {
+    selectedArticle,
+    fetchArticle,
+    markRead,
+    markUnread,
+    toggleBookmark,
+    submitFeedback,
+    reextractArticle,
+    rescoreArticle,
+  } = useArticlesStore()
   const { highlights, fetchHighlights, createHighlight, deleteHighlight } = useHighlightsStore()
   const [fontSize, setFontSize] = useState(getSavedFontSize)
   const [font, setFont] = useState<ReaderFont>(getSavedFont)
+  const [autoReadMode, setAutoReadMode] = useState<AutoReadMode>(getSavedAutoReadMode)
   const [copied, setCopied] = useState(false)
   const [showHighlightList, setShowHighlightList] = useState(false)
   const [showAskPanel, setShowAskPanel] = useState(false)
+  const [askContext, setAskContext] = useState<{ selectedText?: string; initialPrompt?: string }>({})
+  const [showToc, setShowToc] = useState(false)
+  const [tocItems, setTocItems] = useState<TocItem[]>([])
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
+  const [reextracting, setReextracting] = useState(false)
+  const [rescoring, setRescoring] = useState(false)
   const [pendingSelection, setPendingSelection] = useState<PendingSelection | null>(null)
   const [noteTooltip, setNoteTooltip] = useState<{ note: string; x: number; y: number } | null>(null)
   const [titleInView, setTitleInView] = useState(true)
@@ -179,9 +196,10 @@ export function ReaderView({
   const titleRef = useRef<HTMLHeadingElement>(null)
   const progressRef = useRef<HTMLDivElement>(null)
   const progressFrameRef = useRef<number | null>(null)
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const articleHighlightsRef = useRef<Highlight[]>([])
   const autoReadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const autoReadScheduledForRef = useRef<number | null>(null)
+  const autoReadTriggeredForRef = useRef<number | null>(null)
 
   const articleHighlights = highlights[articleId] ?? NO_HIGHLIGHTS
   articleHighlightsRef.current = articleHighlights
@@ -192,35 +210,78 @@ export function ReaderView({
     fetchArticle(articleId)
     fetchHighlights(articleId)
     setPendingSelection(null)
+    setShowToc(false)
+    setTocItems([])
+    setLightboxSrc(null)
+    setAskContext({})
     setTitleInView(true)
     if (scrollRef.current) scrollRef.current.scrollTop = 0
     if (progressRef.current) progressRef.current.style.transform = 'scaleX(0)'
-    // Cancel any pending auto-read timer when switching articles
     if (autoReadTimerRef.current) {
       clearTimeout(autoReadTimerRef.current)
       autoReadTimerRef.current = null
-      autoReadScheduledForRef.current = null
     }
+    autoReadTriggeredForRef.current = null
   }, [articleId])
+
+  // Keyboard shortcut `a` from App.tsx toggles Ask AI panel
+  useEffect(() => {
+    const onToggleAsk = () => {
+      setShowAskPanel(v => !v)
+      setShowHighlightList(false)
+      setShowToc(false)
+    }
+    window.addEventListener('makhal:toggle-ask', onToggleAsk)
+    return () => window.removeEventListener('makhal:toggle-ask', onToggleAsk)
+  }, [])
 
   useEffect(() => () => {
     if (progressFrameRef.current !== null) cancelAnimationFrame(progressFrameRef.current)
+    if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current)
   }, [])
 
-  // Auto-mark as read after 5s — guarded to fire only once per article
+  // Auto-mark as read: respects 'scroll' (80% or short unscrollable article), 'timer' (5s), or 'manual'
   useEffect(() => {
-    if (
-      selectedArticle &&
-      !selectedArticle.read_at &&
-      autoReadScheduledForRef.current !== selectedArticle.id
-    ) {
-      autoReadScheduledForRef.current = selectedArticle.id
-      autoReadTimerRef.current = setTimeout(() => markRead(selectedArticle.id), 5000)
+    if (!loaded || loaded.read_at || autoReadMode === 'manual') return
+    if (autoReadTriggeredForRef.current === loaded.id) return
+
+    if (autoReadMode === 'timer') {
+      autoReadTriggeredForRef.current = loaded.id
+      autoReadTimerRef.current = setTimeout(() => markRead(loaded.id), 5000)
       return () => {
         if (autoReadTimerRef.current) clearTimeout(autoReadTimerRef.current)
       }
     }
-  }, [selectedArticle?.id, selectedArticle?.read_at])
+
+    // Scroll mode: if the article is very short and doesn't scroll at all, mark read after 5s
+    const checkShort = setTimeout(() => {
+      const el = scrollRef.current
+      if (!el || autoReadTriggeredForRef.current === loaded.id) return
+      const scrollable = el.scrollHeight - el.clientHeight
+      if (scrollable < 80) {
+        autoReadTriggeredForRef.current = loaded.id
+        markRead(loaded.id)
+      }
+    }, 5000)
+    return () => clearTimeout(checkShort)
+  }, [loaded?.id, loaded?.read_at, autoReadMode, markRead])
+
+  // Restore saved scroll position once content mounts
+  useEffect(() => {
+    if (!loadedId) return
+    const ratio = loadScrollRatio(loadedId)
+    if (ratio <= 0) return
+    const raf = requestAnimationFrame(() => {
+      const el = scrollRef.current
+      if (!el) return
+      const max = el.scrollHeight - el.clientHeight
+      if (max > 200) {
+        el.scrollTop = Math.round(max * ratio)
+        if (progressRef.current) progressRef.current.style.transform = `scaleX(${ratio})`
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [loadedId])
 
   // Detect text selection for highlighting
   useEffect(() => {
@@ -238,8 +299,20 @@ export function ReaderView({
     }
   }, [])
 
-  // Note tooltip on highlight hover. Re-attached once the article body exists:
-  // during loading there is no content element to listen on.
+  // Close lightbox on Escape
+  useEffect(() => {
+    if (!lightboxSrc) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setLightboxSrc(null)
+      }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [lightboxSrc])
+
+  // Note tooltip on highlight hover. Re-attached once the article body exists.
   useEffect(() => {
     const container = contentRef.current
     if (!container) return
@@ -256,11 +329,21 @@ export function ReaderView({
 
     const handleMouseLeave = () => setNoteTooltip(null)
 
+    const handleClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement
+      if (target.tagName === 'IMG') {
+        const src = (target as HTMLImageElement).src
+        if (src) setLightboxSrc(src)
+      }
+    }
+
     container.addEventListener('mouseover', handleMouseOver)
     container.addEventListener('mouseleave', handleMouseLeave)
+    container.addEventListener('click', handleClick)
     return () => {
       container.removeEventListener('mouseover', handleMouseOver)
       container.removeEventListener('mouseleave', handleMouseLeave)
+      container.removeEventListener('click', handleClick)
     }
   }, [loadedId])
 
@@ -277,14 +360,68 @@ export function ReaderView({
     return () => observer.disconnect()
   }, [loadedId])
 
-  // Highlights are spliced into the HTML string; only redo it when the
-  // article or its highlights change, not on every render.
+  // Highlights are spliced cleanly via DOM TreeWalker so selections crossing
+  // inline markup (<code>, <strong>, <a>) still render accurately.
   const bodyHtml = useMemo(() => {
     if (!loaded) return null
     const raw = loaded.content_html
       || (loaded.content_text && looksLikeHtml(loaded.content_text) ? loaded.content_text : null)
-    return raw ? applyHighlights(raw, articleHighlights) : null
+    return raw ? applyDomHighlights(raw, articleHighlights) : null
   }, [loaded?.id, loaded?.content_html, loaded?.content_text, articleHighlights])
+
+  // Enhance rendered DOM: syntax highlighting + copy button on <pre>, and extract TOC
+  useEffect(() => {
+    const container = contentRef.current
+    if (!container) return
+
+    // 1. TOC from h2 / h3
+    const headings = Array.from(container.querySelectorAll('h2, h3')) as HTMLElement[]
+    const items: TocItem[] = []
+    headings.forEach((h, idx) => {
+      const txt = (h.textContent || '').trim()
+      if (!txt) return
+      const id = `sec-${loadedId ?? 0}-${idx}`
+      h.id = id
+      items.push({ id, text: txt, level: h.tagName === 'H3' ? 3 : 2 })
+    })
+    setTocItems(items)
+
+    // 2. Code blocks: language detection, syntax highlighting, and copy button
+    const pres = Array.from(container.querySelectorAll('pre')) as HTMLElement[]
+    for (const pre of pres) {
+      if (pre.dataset.enhanced === '1') continue
+      pre.dataset.enhanced = '1'
+      const codeEl = pre.querySelector('code') as HTMLElement | null
+      const rawText = (codeEl || pre).textContent || ''
+      if (!rawText.trim()) continue
+
+      const lang = detectCodeLanguage(
+        `${pre.className || ''} ${codeEl?.className || ''}`,
+        rawText,
+      )
+      if (codeEl && !codeEl.querySelector('mark[data-hid]')) {
+        codeEl.innerHTML = highlightCode(rawText, lang)
+      }
+
+      const bar = document.createElement('div')
+      bar.className = 'code-bar'
+      const label = document.createElement('span')
+      label.textContent = lang || 'Code'
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'code-copy-btn'
+      btn.textContent = 'Copier'
+      btn.addEventListener('click', () => {
+        navigator.clipboard?.writeText(rawText).catch(() => {})
+        btn.textContent = 'Copié ✓'
+        setTimeout(() => { btn.textContent = 'Copier' }, 1500)
+      })
+      bar.appendChild(label)
+      bar.appendChild(btn)
+      pre.classList.add('has-code-bar')
+      pre.insertBefore(bar, pre.firstChild)
+    }
+  }, [loadedId, bodyHtml])
 
   const handleSaveHighlight = async (color: string, note: string) => {
     if (!pendingSelection) return
@@ -299,13 +436,30 @@ export function ReaderView({
     })
   }
 
+  const handleAskSelection = (text: string) => {
+    setPendingSelection(null)
+    window.getSelection()?.removeAllRanges()
+    setAskContext({
+      selectedText: text,
+      initialPrompt: 'Explique ce passage clairement dans le contexte de cet article.',
+    })
+    setShowHighlightList(false)
+    setShowToc(false)
+    setShowAskPanel(true)
+  }
+
   const handleScrollToHighlight = (h: Highlight) => {
     const el = document.querySelector(`mark[data-hid="${h.id}"]`)
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 
-  // Reading progress, written straight to the bar once per frame: no React
-  // re-render of a long article body while scrolling.
+  const handleJumpToSection = (id: string) => {
+    const el = document.getElementById(id)
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setShowToc(false)
+  }
+
+  // Reading progress + scroll memory + 80% auto-mark-as-read
   const handleScroll = () => {
     if (progressFrameRef.current !== null) return
     progressFrameRef.current = requestAnimationFrame(() => {
@@ -314,7 +468,25 @@ export function ReaderView({
       const bar = progressRef.current
       if (!el || !bar) return
       const max = el.scrollHeight - el.clientHeight
-      bar.style.transform = `scaleX(${max > 0 ? Math.min(1, el.scrollTop / max) : 0})`
+      const ratio = max > 0 ? Math.min(1, el.scrollTop / max) : 0
+      bar.style.transform = `scaleX(${ratio})`
+
+      // Auto-mark as read at 80% scroll when in scroll mode
+      if (
+        autoReadMode === 'scroll' &&
+        loaded &&
+        !loaded.read_at &&
+        ratio >= 0.8 &&
+        autoReadTriggeredForRef.current !== loaded.id
+      ) {
+        autoReadTriggeredForRef.current = loaded.id
+        markRead(loaded.id)
+      }
+
+      if (loaded) {
+        if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current)
+        scrollSaveTimerRef.current = setTimeout(() => saveScrollRatio(loaded.id, ratio), 400)
+      }
     })
   }
 
@@ -326,6 +498,25 @@ export function ReaderView({
   const changeFont = (next: ReaderFont) => {
     setFont(next)
     saveFont(next)
+  }
+
+  const changeAutoReadMode = (mode: AutoReadMode) => {
+    setAutoReadMode(mode)
+    saveAutoReadMode(mode)
+  }
+
+  const handleReextract = async () => {
+    if (!loaded || reextracting) return
+    setReextracting(true)
+    await reextractArticle(loaded.id)
+    setReextracting(false)
+  }
+
+  const handleRescore = async () => {
+    if (!loaded || rescoring) return
+    setRescoring(true)
+    await rescoreArticle(loaded.id)
+    setRescoring(false)
   }
 
   const copyLink = () => {
@@ -432,10 +623,18 @@ export function ReaderView({
           )}
 
           <span aria-hidden className="mx-1 hidden h-4 w-px bg-border-default sm:block" />
+          {!isPaper && tocItems.length >= 3 && (
+            <IconButton
+              onClick={() => { setShowToc(v => !v); setShowHighlightList(false) }}
+              icon={List}
+              label={`Table des matières (${tocItems.length})`}
+              active={showToc}
+            />
+          )}
           {!isPaper && (
             <span className="relative">
               <IconButton
-                onClick={() => { setShowHighlightList(v => !v); setShowAskPanel(false) }}
+                onClick={() => { setShowHighlightList(v => !v); setShowAskPanel(false); setShowToc(false) }}
                 icon={Highlighter}
                 label={`Surlignages (${articleHighlights.length})`}
                 active={showHighlightList}
@@ -448,15 +647,29 @@ export function ReaderView({
               )}
             </span>
           )}
-          {!isPaper && (
+          <IconButton
+            onClick={() => { setShowAskPanel(v => !v); setShowHighlightList(false); setShowToc(false) }}
+            icon={Bot}
+            label="Poser une question à l’IA  a"
+            active={showAskPanel}
+          />
+          <ReadingSettings
+            fontSize={fontSize}
+            onFontSize={changeFontSize}
+            font={font}
+            onFont={changeFont}
+            autoReadMode={autoReadMode}
+            onAutoReadMode={changeAutoReadMode}
+          />
+          {!compact && (
             <IconButton
-              onClick={() => { setShowAskPanel(v => !v); setShowHighlightList(false) }}
-              icon={Bot}
-              label="Poser une question à l’IA"
-              active={showAskPanel}
+              onClick={handleReextract}
+              icon={RefreshCw}
+              label={reextracting ? 'Ré-extraction en cours…' : 'Ré-extraire le contenu'}
+              disabled={reextracting}
+              className={reextracting ? '[&>svg]:animate-spin' : ''}
             />
           )}
-          <ReadingSettings fontSize={fontSize} onFontSize={changeFontSize} font={font} onFont={changeFont} />
           {!compact && (
             <IconButton
               onClick={copyLink}
@@ -483,11 +696,52 @@ export function ReaderView({
         </div>
       </div>
 
-      {/* Paper view — dedicated layout for ArXiv papers */}
+      {/* Paper view — dedicated layout for ArXiv papers (now with Ask AI too) */}
       {isPaper ? (
-        <PaperView article={article} fontSize={fontSize} />
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <PaperView article={article} fontSize={fontSize} />
+          {showAskPanel && (
+            <AskAIPanel
+              articleId={articleId}
+              selectedText={askContext.selectedText}
+              initialPrompt={askContext.initialPrompt}
+              onClearSelection={() => setAskContext({})}
+              onClose={() => setShowAskPanel(false)}
+            />
+          )}
+        </div>
       ) : (
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {showToc && tocItems.length >= 3 && (
+            <div className="animate-pop-in absolute right-3 top-3 z-30 max-h-[60vh] w-72 overflow-y-auto rounded-xl border border-border-default bg-bg-surface p-3 shadow-elevated">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold text-text-primary">Table des matières</span>
+                <button
+                  type="button"
+                  onClick={() => setShowToc(false)}
+                  className="rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <ul className="space-y-0.5">
+                {tocItems.map(item => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToSection(item.id)}
+                      className={`w-full truncate rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-bg-hover hover:text-text-primary ${
+                        item.level === 3 ? 'pl-5 text-text-muted' : 'font-medium text-text-secondary'
+                      }`}
+                    >
+                      {item.text}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {showHighlightList && (
             <HighlightList
               highlights={articleHighlights}
@@ -500,7 +754,20 @@ export function ReaderView({
           <div ref={scrollRef} className="scroll-pane min-h-0 flex-1" onScroll={handleScroll}>
             <article className="mx-auto w-full max-w-[44rem] px-5 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-8 sm:px-8 sm:pt-12">
               <header className="mb-8">
-                <p className="mb-3 text-sm font-semibold text-accent-blue">{source}</p>
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-semibold text-accent-blue">{source}</p>
+                  {article.discussion_url && (
+                    <a
+                      href={article.discussion_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-full border border-border-default bg-bg-elevated px-2.5 py-0.5 text-xs font-medium text-text-secondary transition-colors hover:border-accent-blue/40 hover:text-accent-blue"
+                    >
+                      <MessageSquare className="h-3 w-3" />
+                      Discussion
+                    </a>
+                  )}
+                </div>
                 <h1
                   ref={titleRef}
                   className="reader-title text-[1.85rem] leading-[1.18] text-text-primary sm:text-[2.3rem]"
@@ -518,10 +785,28 @@ export function ReaderView({
                     <MetaItem>{article.reading_time} min de lecture</MetaItem>
                   ) : null}
                 </div>
+                {article.tags.length > 0 && (
+                  <div className="mt-3.5 flex flex-wrap gap-1.5">
+                    {article.tags.map(t => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => onSelectTag?.(t)}
+                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-bg-elevated px-2 py-0.5 text-xs text-text-secondary transition-colors hover:border-accent-blue/40 hover:text-accent-blue"
+                        title={`Filtrer par #${t}`}
+                      >
+                        <Hash className="h-3 w-3 opacity-60" />
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </header>
 
               <AnalysisCard
                 article={article}
+                rescoring={rescoring}
+                onRescore={handleRescore}
                 onFeedback={(value) => submitFeedback(article.id, value)}
               />
 
@@ -530,8 +815,9 @@ export function ReaderView({
                   <img
                     src={heroImage}
                     alt=""
-                    className="h-auto w-full"
+                    className="h-auto w-full cursor-zoom-in"
                     loading="lazy"
+                    onClick={() => setLightboxSrc(heroImage)}
                     onError={e => {
                       const el = e.target as HTMLImageElement
                       const wrap = el.closest('.reader-hero') as HTMLElement | null
@@ -562,17 +848,56 @@ export function ReaderView({
               ) : (
                 <div className="rounded-xl border border-border-subtle bg-bg-surface px-5 py-8 text-center">
                   <p className="text-sm font-medium text-text-secondary">Le texte n’a pas pu être extrait de la page.</p>
-                  <p className="mt-1 text-sm text-text-muted">L’article reste lisible sur le site d’origine.</p>
-                  <a
-                    href={article.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-4 inline-flex h-10 items-center gap-2 rounded-lg bg-accent-blue px-4 text-sm font-semibold text-on-accent transition-opacity hover:opacity-90"
-                  >
-                    Lire sur {host}
-                    <ExternalLink className="h-4 w-4" />
-                  </a>
+                  <p className="mt-1 text-sm text-text-muted">L’article reste lisible sur le site d’origine ou tu peux tenter une ré-extraction.</p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleReextract}
+                      disabled={reextracting}
+                      className="inline-flex h-10 items-center gap-2 rounded-lg border border-border-default bg-bg-elevated px-4 text-sm font-medium text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${reextracting ? 'animate-spin' : ''}`} />
+                      {reextracting ? 'Extraction…' : 'Ré-extraire'}
+                    </button>
+                    <a
+                      href={article.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-10 items-center gap-2 rounded-lg bg-accent-blue px-4 text-sm font-semibold text-on-accent transition-opacity hover:opacity-90"
+                    >
+                      Lire sur {host}
+                      <ExternalLink className="h-4 w-4" />
+                    </a>
+                  </div>
                 </div>
+              )}
+
+              {/* Story cluster — related coverage across other feeds */}
+              {article.related_articles && article.related_articles.length > 0 && (
+                <section className="mt-12 rounded-xl border border-border-subtle bg-bg-surface p-4 sm:p-5">
+                  <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    <Layers className="h-3.5 w-3.5 text-accent-blue" />
+                    Aussi couvert par {article.related_articles.length} autre{article.related_articles.length > 1 ? 's' : ''} source{article.related_articles.length > 1 ? 's' : ''}
+                  </h2>
+                  <ul className="divide-y divide-border-subtle">
+                    {article.related_articles.map(rel => (
+                      <li key={rel.id}>
+                        <button
+                          type="button"
+                          onClick={() => onSelectArticle?.(rel.id)}
+                          className="flex w-full items-center gap-3 py-2.5 text-left transition-colors hover:text-accent-blue"
+                        >
+                          <ScoreBadge score={rel.score} compact />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-text-primary">{rel.title}</span>
+                            <span className="text-xs text-text-muted">{rel.feed_name}</span>
+                          </span>
+                          <ArrowRight className="h-4 w-4 flex-shrink-0 text-text-muted" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               )}
 
               <footer className="mt-14 border-t border-border-subtle pt-6">
@@ -586,6 +911,17 @@ export function ReaderView({
                     <ExternalLink className="h-4 w-4" />
                     Lire sur {host}
                   </a>
+                  {article.discussion_url && (
+                    <a
+                      href={article.discussion_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-10 items-center gap-2 rounded-lg border border-border-default px-3.5 text-sm font-medium text-text-secondary transition-colors hover:border-accent-blue/40 hover:text-accent-blue"
+                    >
+                      <MessageSquare className="h-4 w-4" />
+                      Voir la discussion
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={toggleRead}
@@ -621,9 +957,39 @@ export function ReaderView({
           {showAskPanel && (
             <AskAIPanel
               articleId={articleId}
+              selectedText={askContext.selectedText}
+              initialPrompt={askContext.initialPrompt}
+              onClearSelection={() => setAskContext({})}
               onClose={() => setShowAskPanel(false)}
             />
           )}
+        </div>
+      )}
+
+      {/* Image / diagram Lightbox */}
+      {lightboxSrc && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Aperçu de l’image"
+          className="animate-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4 backdrop-blur-sm"
+          style={{ background: 'rgba(0, 0, 0, 0.84)' }}
+          onClick={() => setLightboxSrc(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxSrc(null)}
+            aria-label="Fermer l’aperçu"
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-bg-surface/90 text-text-primary shadow-lg transition-colors hover:bg-bg-elevated"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={lightboxSrc}
+            alt=""
+            className="max-h-[90vh] max-w-[92vw] cursor-zoom-out rounded-lg bg-white object-contain shadow-2xl"
+            onClick={e => { e.stopPropagation(); setLightboxSrc(null) }}
+          />
         </div>
       )}
 
@@ -633,6 +999,7 @@ export function ReaderView({
           position={pendingSelection.position}
           selectedText={pendingSelection.selectedText}
           onSave={handleSaveHighlight}
+          onAskAI={handleAskSelection}
           onClose={() => setPendingSelection(null)}
         />
       )}
@@ -684,7 +1051,17 @@ function MetaItem({ children, first = false }: { children: React.ReactNode; firs
  * Everything the scorer said about the article in one place: score, summary,
  * rationale, reading intent, and the feedback that trains the next scores.
  */
-function AnalysisCard({ article, onFeedback }: { article: Article; onFeedback: (value: 1 | -1 | 0) => void }) {
+function AnalysisCard({
+  article,
+  rescoring,
+  onRescore,
+  onFeedback,
+}: {
+  article: Article
+  rescoring: boolean
+  onRescore: () => void
+  onFeedback: (value: 1 | -1 | 0) => void
+}) {
   const pending = isScorePending(article)
   const failed = article.score === null && article.scoring_status === 'failed'
   const hasLenses = getArticleLenses(article).some(l => l.key !== 'latest' || l.tone === 'curiosity')
@@ -703,7 +1080,21 @@ function AnalysisCard({ article, onFeedback }: { article: Article; onFeedback: (
           <Sparkles className="h-4 w-4 text-accent-blue" />
           Analyse IA
         </h2>
-        <ScoreBadge score={article.score} status={article.scoring_status} />
+        <div className="flex items-center gap-2">
+          {!pending && (
+            <button
+              type="button"
+              onClick={onRescore}
+              disabled={rescoring}
+              title="Relancer le scoring IA"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
+            >
+              <RotateCcw className={`h-3 w-3 ${rescoring ? 'animate-spin' : ''}`} />
+              Re-scorer
+            </button>
+          )}
+          <ScoreBadge score={article.score} status={article.scoring_status} />
+        </div>
       </div>
 
       {pending && !hasSummary && (

@@ -51,6 +51,11 @@ class Feed(Base):
     category = Column(String, nullable=False, default="General")
     active = Column(Boolean, default=True, nullable=False)
     last_fetched = Column(DateTime, nullable=True)
+    etag = Column(String, nullable=True)
+    last_modified = Column(String, nullable=True)
+    last_error = Column(Text, nullable=True)
+    consecutive_failures = Column(Integer, default=0, nullable=False)
+    http_status = Column(Integer, nullable=True)
 
 
 class Article(Base):
@@ -60,6 +65,7 @@ class Article(Base):
     feed_id = Column(Integer, ForeignKey("feeds.id"), nullable=False)
     title = Column(String, nullable=False)
     url = Column(String, unique=True, nullable=False)
+    discussion_url = Column(String, nullable=True)
     published_at = Column(DateTime, nullable=True)
     author = Column(String, nullable=True)
     content_html = Column(Text, nullable=True)
@@ -132,6 +138,15 @@ class AuthSession(Base):
     remember_me = Column(Boolean, default=False, nullable=False)
 
 
+class AppSetting(Base):
+    """Key-value JSON settings (e.g. live scoring profile & deterministic rules)."""
+    __tablename__ = "app_settings"
+
+    key = Column(String(64), primary_key=True)
+    value_json = Column(Text, nullable=False, default="{}")
+    updated_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
 def get_db():
     db = SessionLocal()
     try:
@@ -176,10 +191,69 @@ def backfill_reading_time() -> int:
         db.close()
 
 
+FTS_ENABLED = False
+
+
+def _init_fts(conn) -> bool:
+    """Create and sync the SQLite FTS5 index for articles. Safe to re-run."""
+    global FTS_ENABLED
+    try:
+        fts_existed = conn.execute(
+            text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='articles_fts'")
+        ).first() is not None
+
+        conn.execute(text("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
+                title,
+                content_text,
+                tags_json,
+                reason,
+                content='articles',
+                content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2'
+            )
+        """))
+        conn.execute(text("""
+            CREATE TRIGGER IF NOT EXISTS articles_fts_ai AFTER INSERT ON articles BEGIN
+                INSERT INTO articles_fts(rowid, title, content_text, tags_json, reason)
+                VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.content_text, ''), COALESCE(new.tags_json, ''), COALESCE(new.reason, ''));
+            END
+        """))
+        conn.execute(text("""
+            CREATE TRIGGER IF NOT EXISTS articles_fts_ad AFTER DELETE ON articles BEGIN
+                INSERT INTO articles_fts(articles_fts, rowid, title, content_text, tags_json, reason)
+                VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.content_text, ''), COALESCE(old.tags_json, ''), COALESCE(old.reason, ''));
+            END
+        """))
+        conn.execute(text("""
+            CREATE TRIGGER IF NOT EXISTS articles_fts_au AFTER UPDATE OF title, content_text, tags_json, reason ON articles BEGIN
+                INSERT INTO articles_fts(articles_fts, rowid, title, content_text, tags_json, reason)
+                VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.content_text, ''), COALESCE(old.tags_json, ''), COALESCE(old.reason, ''));
+                INSERT INTO articles_fts(rowid, title, content_text, tags_json, reason)
+                VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.content_text, ''), COALESCE(new.tags_json, ''), COALESCE(new.reason, ''));
+            END
+        """))
+        if not fts_existed:
+            conn.execute(text("INSERT INTO articles_fts(articles_fts) VALUES('rebuild')"))
+        conn.commit()
+        FTS_ENABLED = True
+        return True
+    except Exception as e:
+        print(f"[db] FTS5 unavailable, falling back to LIKE search: {e}")
+        FTS_ENABLED = False
+        return False
+
+
 def init_db():
     Base.metadata.create_all(bind=engine)
     # Additive migrations — safe to run multiple times.
     _migrations = [
+        "ALTER TABLE feeds ADD COLUMN etag VARCHAR",
+        "ALTER TABLE feeds ADD COLUMN last_modified VARCHAR",
+        "ALTER TABLE feeds ADD COLUMN last_error TEXT",
+        "ALTER TABLE feeds ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE feeds ADD COLUMN http_status INTEGER",
+        "ALTER TABLE articles ADD COLUMN discussion_url VARCHAR",
         "ALTER TABLE articles ADD COLUMN title_fingerprint VARCHAR(16)",
         "ALTER TABLE articles ADD COLUMN user_feedback INTEGER",
         "ALTER TABLE articles ADD COLUMN reading_time INTEGER",
@@ -190,6 +264,7 @@ def init_db():
         "ALTER TABLE articles ADD COLUMN score_last_error TEXT",
         "ALTER TABLE articles ADD COLUMN score_locked_at DATETIME",
         "ALTER TABLE articles ADD COLUMN scored_at DATETIME",
+        "UPDATE feeds SET consecutive_failures = 0 WHERE consecutive_failures IS NULL",
         "UPDATE articles SET scoring_status = 'queued' WHERE scoring_status IS NULL",
         "UPDATE articles SET scoring_status = 'queued' WHERE score IS NULL AND scoring_status = 'done'",
         "UPDATE articles SET scoring_status = 'done' WHERE score IS NOT NULL AND scoring_status IN ('queued', 'processing', 'retry')",
@@ -198,6 +273,7 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS ix_highlights_article_id ON highlights(article_id)",
         "CREATE TABLE IF NOT EXISTS briefings (id INTEGER PRIMARY KEY AUTOINCREMENT, generated_at DATETIME NOT NULL, window_start DATETIME NOT NULL, window_end DATETIME NOT NULL, model_used VARCHAR, article_count INTEGER NOT NULL DEFAULT 0, content_json TEXT NOT NULL DEFAULT '{}')",
         "CREATE INDEX IF NOT EXISTS ix_briefings_generated_at ON briefings(generated_at)",
+        "CREATE TABLE IF NOT EXISTS app_settings (key VARCHAR(64) PRIMARY KEY, value_json TEXT NOT NULL DEFAULT '{}', updated_at DATETIME NOT NULL)",
         "CREATE INDEX IF NOT EXISTS ix_articles_scoring_queue ON articles(scoring_status, next_score_attempt_at, created_at)",
         "CREATE INDEX IF NOT EXISTS ix_articles_feed_created ON articles(feed_id, created_at)",
     ]
@@ -208,3 +284,4 @@ def init_db():
                 conn.commit()
             except Exception:
                 pass  # column already exists
+        _init_fts(conn)

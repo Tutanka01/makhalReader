@@ -7,11 +7,12 @@ import { BriefingSection } from './BriefingSection'
 interface Props {
   briefing: Briefing
   onOpen: (id: number) => void
+  onMarkSectionRead?: (ids: number[]) => void
   /** Mobile-only "back to list" affordance, rendered above the hero when present. */
   onBackToList?: () => void
 }
 
-export function BriefingContentPane({ briefing, onOpen, onBackToList }: Props) {
+export function BriefingContentPane({ briefing, onOpen, onMarkSectionRead, onBackToList }: Props) {
   return (
     <div className="space-y-7">
       {onBackToList && (
@@ -37,6 +38,7 @@ export function BriefingContentPane({ briefing, onOpen, onBackToList }: Props) {
             articles={briefing.content.articles}
             index={i}
             onOpen={onOpen}
+            onMarkSectionRead={onMarkSectionRead}
           />
         ))}
       </div>

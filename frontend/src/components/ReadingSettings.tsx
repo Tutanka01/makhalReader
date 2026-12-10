@@ -3,6 +3,7 @@ import { ALargeSmall, Minus, Plus } from 'lucide-react'
 import { IconButton } from './ui'
 
 export type ReaderFont = 'serif' | 'sans'
+export type AutoReadMode = 'scroll' | 'timer' | 'manual'
 
 export const FONT_SIZE_MIN = 14
 export const FONT_SIZE_MAX = 24
@@ -10,6 +11,19 @@ export const FONT_SIZE_DEFAULT = 18
 
 const FONT_SIZE_KEY = 'makhal_reader_font_size'
 const FONT_FAMILY_KEY = 'makhal_reader_font_family'
+const AUTO_READ_KEY = 'makhal_reader_auto_read'
+
+export function getSavedAutoReadMode(): AutoReadMode {
+  try {
+    const v = localStorage.getItem(AUTO_READ_KEY)
+    if (v === 'scroll' || v === 'timer' || v === 'manual') return v
+  } catch {}
+  return 'scroll'
+}
+
+export function saveAutoReadMode(mode: AutoReadMode) {
+  try { localStorage.setItem(AUTO_READ_KEY, mode) } catch {}
+}
 
 export function getSavedFontSize(): number {
   try {
@@ -40,10 +54,19 @@ interface ReadingSettingsProps {
   onFontSize: (size: number) => void
   font: ReaderFont
   onFont: (font: ReaderFont) => void
+  autoReadMode?: AutoReadMode
+  onAutoReadMode?: (mode: AutoReadMode) => void
 }
 
-/** "Aa" popover: text size and typeface for the reader, remembered per device. */
-export function ReadingSettings({ fontSize, onFontSize, font, onFont }: ReadingSettingsProps) {
+/** "Aa" popover: text size, typeface and auto-read behavior, remembered per device. */
+export function ReadingSettings({
+  fontSize,
+  onFontSize,
+  font,
+  onFont,
+  autoReadMode = 'scroll',
+  onAutoReadMode,
+}: ReadingSettingsProps) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -128,6 +151,33 @@ export function ReadingSettings({ fontSize, onFontSize, font, onFont }: ReadingS
               </button>
             ))}
           </div>
+
+          {onAutoReadMode && (
+            <>
+              <p className="mb-2 mt-3 text-xs font-medium text-text-muted">Marquer lu automatiquement</p>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-bg-elevated p-1" role="radiogroup" aria-label="Marquage automatique lu">
+                {([
+                  ['scroll', 'Scroll 80%'],
+                  ['timer', 'Après 5s'],
+                  ['manual', 'Manuel'],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={autoReadMode === value}
+                    onClick={() => onAutoReadMode(value)}
+                    className={`
+                      flex h-8 items-center justify-center rounded-md px-1 text-[11px] font-medium transition-colors touch:h-10
+                      ${autoReadMode === value ? 'bg-bg-surface text-text-primary shadow-sm' : 'text-text-muted hover:text-text-primary'}
+                    `}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

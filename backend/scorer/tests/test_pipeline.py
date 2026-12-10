@@ -171,7 +171,7 @@ class ScoreEndpointTest(unittest.TestCase):
         self.assertEqual(usage["prompt_tokens"], 2500)
         self.assertEqual(usage["completion_tokens"], 250)
         self.assertAlmostEqual(usage["cost"], 0.001)
-        self.assertEqual(self.posted_scores[0]["score_details"]["scoring_version"], 4)
+        self.assertEqual(self.posted_scores[0]["score_details"]["scoring_version"], 5)
         # The preference profile is fetched once, then served from cache.
         self.assertEqual(self.feedback_calls, 1)
 

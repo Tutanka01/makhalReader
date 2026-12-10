@@ -5,7 +5,7 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import AsyncGenerator, Dict, List, Literal, Optional
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 import httpx
 
@@ -15,9 +15,10 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Reques
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import Session
 
+import database as db_module
 from auth import (
     COOKIE_NAME,
     _check_rate_limit,
@@ -32,32 +33,63 @@ from auth import (
     set_session_cookie,
     verify_password,
 )
-from database import Article, Briefing, Feed, Highlight, SessionLocal, backfill_reading_time, get_db, init_db
+from database import AppSetting, Article, Briefing, Feed, Highlight, SessionLocal, backfill_reading_time, get_db, init_db
 from briefing import generate_briefing
 from llm import resolve_provider
 from models import (
     ArticleListItem,
     ArticleOut,
     AskRequest,
+    BatchReadRequest,
     BriefingOut,
     BriefingSummaryOut,
     DailyReadCount,
     FeedCreate,
     FeedOut,
+    FeedUpdate,
     FeedWithCount,
     HighlightCreate,
     HighlightOut,
     HighlightUpdate,
+    HighlightWithArticleOut,
     InternalArticleCreate,
     InternalFeedFetched,
     InternalScoreFailure,
     InternalScoringClaimRequest,
     InternalScoreUpdate,
+    RelatedArticleOut,
+    SaveUrlRequest,
+    ScoringProfile,
     StatsOut,
     TagFrequency,
 )
 
 API_SECRET = os.getenv("API_SECRET", "changeme")
+EXTRACTOR_BASE = os.getenv("EXTRACTOR_BASE", "http://extractor:8001")
+SCORER_BASE = os.getenv("SCORER_BASE", "http://scorer:8002")
+SAVED_FEED_URL = "makhal://saved-urls"
+SCORING_PROFILE_KEY = "scoring_profile"
+
+DEFAULT_SCORING_PROFILE = ScoringProfile(
+    high_value_topics=[
+        "eBPF, kernel observability, Linux internals, tracing, profiling, networking, runtime security",
+        "Kubernetes internals, CNI/CSI/ingress/scheduling/operators/GitOps, multi-cluster operations",
+        "OpenStack/private cloud, Ceph, Proxmox, OVS/OVN, identity, storage, networking",
+        "SRE, production incidents, postmortems, Prometheus, Grafana, OpenTelemetry, capacity planning",
+        "infrastructure security, IAM, supply chain, SIEM/logging, CVEs with practical mitigations",
+        "LLM infrastructure: inference serving, vLLM/Ollama/llama.cpp, GPUs, gateways, routing, observability, cost/security",
+        "practical AI engineering tooling: coding agents, browser/computer-use agents, IDE/CLI/GitHub automation, connectors/plugins",
+        "Morocco/Africa/OCP Digital/cloud sovereignty when tied to serious infrastructure, cybersecurity, or strategy",
+    ],
+    low_value_topics=[
+        "generic AI hype, prompt tips, chatbot productivity, AI influencer commentary",
+        "shallow DevOps listicles, beginner tutorials on known topics, vendor PR with no reusable detail",
+        "pure ML theory, data science, model training, frontend-only content, funding news without technical or market consequence",
+    ],
+    boost_keywords=[],
+    mute_keywords=[],
+    custom_instructions="",
+)
 MAX_ARTICLES_PER_FEED = int(os.getenv("MAX_ARTICLES_PER_FEED", "200"))
 ARTICLE_RETENTION_DAYS = int(os.getenv("ARTICLE_RETENTION_DAYS", "90"))
 SCORING_MAX_ATTEMPTS = int(os.getenv("SCORING_MAX_ATTEMPTS", "5"))
@@ -218,17 +250,27 @@ DEFAULT_FEEDS = [
 
 
 def _run_cleanup() -> int:
-    """Synchronous cleanup logic — returns number of deleted articles."""
+    """Synchronous cleanup logic — returns number of deleted articles.
+
+    Never deletes bookmarked articles, positively rated articles, or articles
+    that have user highlights (which would otherwise be lost via ON DELETE CASCADE).
+    """
     db = SessionLocal()
     try:
         total_deleted = 0
+        highlighted_ids = select(Highlight.article_id).distinct()
+        protected_filter = and_(
+            Article.bookmarked == False,
+            or_(Article.user_feedback.is_(None), Article.user_feedback != 1),
+            Article.id.notin_(highlighted_ids),
+        )
 
-        # 1. Delete non-bookmarked articles older than ARTICLE_RETENTION_DAYS.
+        # 1. Delete unprotected articles older than ARTICLE_RETENTION_DAYS.
         if ARTICLE_RETENTION_DAYS > 0:
             cutoff = datetime.now(timezone.utc) - timedelta(days=ARTICLE_RETENTION_DAYS)
             deleted = (
                 db.query(Article)
-                .filter(Article.created_at < cutoff, Article.bookmarked == False)
+                .filter(Article.created_at < cutoff, protected_filter)
                 .delete(synchronize_session=False)
             )
             total_deleted += deleted
@@ -250,7 +292,7 @@ def _run_cleanup() -> int:
                     .filter(
                         Article.feed_id == feed.id,
                         Article.id.notin_(keep_ids),
-                        Article.bookmarked == False,
+                        protected_filter,
                     )
                     .delete(synchronize_session=False)
                 )
@@ -457,6 +499,169 @@ def _apply_article_lens(query, lens: Optional[str]):
     return query
 
 
+_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "your", "about",
+    "how", "why", "what", "when", "using", "new", "more", "are", "was", "have",
+    "has", "not", "but", "can", "you", "our", "out", "over", "les", "des", "une",
+    "pour", "avec", "dans", "sur", "par", "plus", "que", "qui",
+})
+
+
+def _meaningful_tokens(text_val: str) -> set[str]:
+    tokens = re.findall(r"[a-z0-9]{3,}", (text_val or "").lower())
+    return {t for t in tokens if t not in _STOPWORDS}
+
+
+def _find_related_articles(db: Session, article: Article, limit: int = 4) -> List[RelatedArticleOut]:
+    """Find other articles covering the same story within ±48h (zero LLM cost)."""
+    ref_time = article.created_at or datetime.now(timezone.utc)
+    if ref_time.tzinfo is None:
+        ref_time = ref_time.replace(tzinfo=timezone.utc)
+    window_start = ref_time - timedelta(hours=48)
+    window_end = ref_time + timedelta(hours=48)
+
+    base_tokens = _meaningful_tokens(article.title)
+    try:
+        base_tags = {t.lower() for t in json.loads(article.tags_json or "[]") if isinstance(t, str)}
+    except Exception:
+        base_tags = set()
+
+    if len(base_tokens) < 2 and len(base_tags) < 2:
+        return []
+
+    candidates = (
+        db.query(Article, Feed.name.label("feed_name"))
+        .join(Feed, Article.feed_id == Feed.id)
+        .filter(
+            Article.id != article.id,
+            Article.created_at >= window_start,
+            Article.created_at <= window_end,
+        )
+        .order_by(Article.score.desc().nullslast(), Article.created_at.desc())
+        .limit(180)
+        .all()
+    )
+
+    scored_matches: list[tuple[float, Article, str]] = []
+    for cand, feed_name in candidates:
+        cand_tokens = _meaningful_tokens(cand.title)
+        shared_tokens = base_tokens & cand_tokens
+        union_tokens = base_tokens | cand_tokens
+        jaccard = (len(shared_tokens) / len(union_tokens)) if union_tokens else 0.0
+
+        try:
+            cand_tags = {t.lower() for t in json.loads(cand.tags_json or "[]") if isinstance(t, str)}
+        except Exception:
+            cand_tags = set()
+        shared_tags = base_tags & cand_tags
+
+        is_match = (
+            (len(shared_tokens) >= 2 and jaccard >= 0.34)
+            or (len(shared_tokens) >= 3)
+            or (len(shared_tags) >= 2 and len(shared_tokens) >= 1)
+        )
+        if is_match:
+            strength = jaccard * 2.0 + 0.35 * len(shared_tokens) + 0.3 * len(shared_tags)
+            if cand.feed_id != article.feed_id:
+                strength += 0.25
+            scored_matches.append((strength, cand, feed_name or ""))
+
+    scored_matches.sort(key=lambda x: (-x[0], -(x[1].score or 0.0)))
+    return [
+        RelatedArticleOut(
+            id=cand.id,
+            title=cand.title,
+            url=cand.url,
+            feed_name=feed_name,
+            score=cand.score,
+            published_at=cand.published_at,
+            created_at=cand.created_at,
+        )
+        for _, cand, feed_name in scored_matches[:limit]
+    ]
+
+
+def _parse_search_query(raw: str) -> dict:
+    """Extract lightweight operators (tag:, feed:, score:>, has:highlights) + free text."""
+    tags: list[str] = []
+    feeds: list[str] = []
+    min_score: Optional[float] = None
+    has_highlights = False
+    free_parts: list[str] = []
+
+    for token in (raw or "").strip().split():
+        lower = token.lower()
+        if lower.startswith("tag:") and len(token) > 4:
+            tags.append(token[4:].strip().strip('"').lower())
+        elif lower.startswith("feed:") and len(token) > 5:
+            feeds.append(token[5:].strip().strip('"'))
+        elif lower.startswith("score:>") or lower.startswith("score:>="):
+            num_str = lower.split(">", 1)[1].lstrip("=")
+            try:
+                min_score = max(0.0, min(10.0, float(num_str)))
+            except ValueError:
+                free_parts.append(token)
+        elif lower == "has:highlights":
+            has_highlights = True
+        else:
+            free_parts.append(token)
+
+    return {
+        "tags": tags,
+        "feeds": feeds,
+        "min_score": min_score,
+        "has_highlights": has_highlights,
+        "free_text": " ".join(free_parts).strip(),
+    }
+
+
+def _fts_match_expression(free_text: str) -> str:
+    """Turn arbitrary user text into a safe FTS5 MATCH query with prefix matching."""
+    terms = re.findall(r"[^\s\"'()]+", free_text)
+    safe_terms: list[str] = []
+    for t in terms[:10]:
+        cleaned = t.replace('"', "").strip()
+        if not cleaned:
+            continue
+        if re.fullmatch(r"[A-Za-z0-9_]+", cleaned) and len(cleaned) >= 3:
+            safe_terms.append(f'"{cleaned}"*')
+        else:
+            safe_terms.append(f'"{cleaned}"')
+    return " ".join(safe_terms)
+
+
+def _run_fts_search(db: Session, free_text: str, limit: int = 200) -> Optional[tuple[list[int], dict[int, str]]]:
+    if not db_module.FTS_ENABLED:
+        return None
+    expr = _fts_match_expression(free_text)
+    if not expr:
+        return None
+    try:
+        rows = db.execute(
+            text("""
+                SELECT rowid,
+                       bm25(articles_fts, 4.0, 1.0, 2.5, 1.5) AS rank,
+                       snippet(articles_fts, 1, '', '', '…', 20) AS snip
+                FROM articles_fts
+                WHERE articles_fts MATCH :expr
+                ORDER BY rank
+                LIMIT :limit
+            """),
+            {"expr": expr, "limit": limit},
+        ).fetchall()
+        ids: list[int] = []
+        snippets: dict[int, str] = {}
+        for row in rows:
+            aid = int(row[0])
+            ids.append(aid)
+            snip = (row[2] or "").strip()
+            if snip:
+                snippets[aid] = re.sub(r"\s+", " ", snip)[:240]
+        return ids, snippets
+    except Exception:
+        return None
+
+
 @app.get("/api/articles", response_model=List[ArticleListItem])
 async def list_articles(
     status: Literal["unread", "read", "all"] = Query("unread"),
@@ -469,6 +674,8 @@ async def list_articles(
     url: Optional[str] = Query(None),
     min_score: Optional[float] = Query(None, ge=0, le=10),
     lens: Optional[Literal["latest", "opinions", "debates", "practical", "deep"]] = Query(None),
+    tag: Optional[str] = Query(None, max_length=60),
+    feed_id: Optional[int] = Query(None, ge=1),
     search: Optional[str] = Query(None, max_length=200),
     db: Session = Depends(get_db),
     _: None = _auth,
@@ -483,31 +690,60 @@ async def list_articles(
         query = query.filter(Article.url == url)
         results = query.all()
         if results:
-            row = results[0]
-            item = _row_to_list_item(row)
-            return [item]
+            return [_row_to_list_item(results[0])]
         return []
 
-    # Full-text search: searches across all articles regardless of read status
+    fts_order: Optional[dict[int, int]] = None
+    fts_snippets: dict[int, str] = {}
+
+    # Full-text search: FTS5 BM25 + operators, with safe LIKE fallback
     if search:
-        like = f"%{search}%"
-        query = query.filter(
-            or_(
-                Article.title.ilike(like),
-                Article.content_text.ilike(like),
-                Article.tags_json.ilike(like),
-            )
-        )
+        parsed = _parse_search_query(search)
+        for op_tag in parsed["tags"]:
+            query = query.filter(Article.tags_json.ilike(f'%"{op_tag}"%'))
+        for op_feed in parsed["feeds"]:
+            query = query.filter(Feed.name.ilike(f"%{op_feed}%"))
+        if parsed["min_score"] is not None:
+            query = query.filter(Article.score >= parsed["min_score"])
+        if parsed["has_highlights"]:
+            hl_ids = db.query(Highlight.article_id).distinct()
+            query = query.filter(Article.id.in_(hl_ids))
+
+        free_text = parsed["free_text"]
+        if free_text:
+            fts_res = _run_fts_search(db, free_text, limit=250)
+            if fts_res is not None:
+                matched_ids, fts_snippets = fts_res
+                if not matched_ids:
+                    return []
+                fts_order = {aid: idx for idx, aid in enumerate(matched_ids)}
+                query = query.filter(Article.id.in_(matched_ids))
+            else:
+                like = f"%{free_text}%"
+                query = query.filter(
+                    or_(
+                        Article.title.ilike(like),
+                        Article.content_text.ilike(like),
+                        Article.tags_json.ilike(like),
+                        Feed.name.ilike(like),
+                    )
+                )
     else:
         if status == "unread":
             query = query.filter(Article.read_at.is_(None))
         elif status == "read":
             query = query.filter(Article.read_at.isnot(None))
 
-    if category and category not in ("All", "all"):
+    if isinstance(feed_id, int):
+        query = query.filter(Article.feed_id == feed_id)
+    elif category and category not in ("All", "all"):
         query = query.filter(Feed.category == category)
     elif exclude_category:
         query = query.filter(Feed.category != exclude_category)
+
+    if isinstance(tag, str) and tag.strip():
+        clean_tag = tag.strip().lower()
+        query = query.filter(Article.tags_json.ilike(f'%"{clean_tag}"%'))
 
     if bookmarked is not None:
         query = query.filter(Article.bookmarked == bookmarked)
@@ -516,6 +752,12 @@ async def list_articles(
         query = query.filter(Article.score >= min_score)
 
     query = _apply_article_lens(query, lens)
+
+    if fts_order is not None:
+        results = query.all()
+        results.sort(key=lambda row: fts_order.get(row[0].id, 10_000))
+        page = results[offset : offset + limit]
+        return [_row_to_list_item(row, snippet=fts_snippets.get(row[0].id)) for row in page]
 
     # Unread articles always float above read ones (read_at IS NULL = True → 1 > 0)
     unread_first = Article.read_at.is_(None).desc()
@@ -529,13 +771,14 @@ async def list_articles(
     return [_row_to_list_item(row) for row in results]
 
 
-def _row_to_list_item(row) -> ArticleListItem:
+def _row_to_list_item(row, *, snippet: Optional[str] = None) -> ArticleListItem:
     article, feed_name, feed_category = row
     return ArticleListItem(
         id=article.id,
         feed_id=article.feed_id,
         title=article.title,
         url=article.url,
+        discussion_url=article.discussion_url,
         published_at=article.published_at,
         score=article.score,
         score_details_json=article.score_details_json or "{}",
@@ -554,7 +797,115 @@ def _row_to_list_item(row) -> ArticleListItem:
         score_attempts=article.score_attempts or 0,
         next_score_attempt_at=article.next_score_attempt_at,
         scored_at=article.scored_at,
+        search_snippet=snippet,
     )
+
+
+def _article_to_out(db: Session, article: Article, *, include_related: bool = True) -> ArticleOut:
+    out = ArticleOut.model_validate(article)
+    if include_related:
+        out.related_articles = _find_related_articles(db, article)
+    return out
+
+
+async def _invalidate_scorer_cache() -> None:
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            await client.post(
+                f"{SCORER_BASE}/cache/invalidate",
+                headers={"X-Internal-Secret": API_SECRET},
+            )
+    except Exception:
+        pass
+
+
+def _get_or_create_saved_feed(db: Session) -> Feed:
+    feed = db.query(Feed).filter(Feed.url == SAVED_FEED_URL).first()
+    if feed:
+        return feed
+    feed = Feed(url=SAVED_FEED_URL, name="Saved URLs", category="Saved", active=False)
+    db.add(feed)
+    db.commit()
+    db.refresh(feed)
+    return feed
+
+
+@app.post("/api/articles/save", response_model=ArticleOut)
+async def save_article_url(body: SaveUrlRequest, db: Session = Depends(get_db), _: None = _auth):
+    """Save any external URL directly into MakhalReader (extract + queue for scoring)."""
+    normalized = _normalize_url(body.url)
+    existing = (
+        db.query(Article)
+        .filter(or_(Article.url == normalized, Article.url == body.url))
+        .first()
+    )
+    if existing:
+        if body.bookmark and not existing.bookmarked:
+            existing.bookmarked = True
+            db.commit()
+            db.refresh(existing)
+        return _article_to_out(db, existing)
+
+    extracted: dict = {}
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{EXTRACTOR_BASE}/extract",
+                json={"url": normalized, "rss_title": "", "rss_summary": "", "rss_content": ""},
+            )
+            if resp.is_success:
+                extracted = resp.json()
+    except Exception as e:
+        print(f"[save_url] Extractor error for {normalized}: {e}")
+
+    canonical = extracted.get("canonical_url")
+    storage_url = _normalize_url(canonical) if canonical else normalized
+    conflict = db.query(Article).filter(Article.url == storage_url).first()
+    if conflict:
+        if body.bookmark and not conflict.bookmarked:
+            conflict.bookmarked = True
+            db.commit()
+            db.refresh(conflict)
+        return _article_to_out(db, conflict)
+
+    saved_feed = _get_or_create_saved_feed(db)
+    title = (extracted.get("title") or "").strip() or urlparse(storage_url).netloc or storage_url
+    now = datetime.now(timezone.utc)
+    article = Article(
+        feed_id=saved_feed.id,
+        title=title,
+        url=storage_url,
+        discussion_url=extracted.get("discussion_url"),
+        published_at=now,
+        author=extracted.get("author"),
+        content_html=extracted.get("content_html"),
+        content_text=extracted.get("content_text"),
+        images_json=json.dumps(extracted.get("images") or []),
+        extraction_failed=bool(extracted.get("extraction_failed", not extracted)),
+        bookmarked=body.bookmark,
+        created_at=now,
+        title_fingerprint=_title_fingerprint(title),
+        reading_time=extracted.get("read_time_minutes") or 1,
+        scoring_status="queued",
+        score_attempts=0,
+    )
+    db.add(article)
+    db.commit()
+    db.refresh(article)
+    return _article_to_out(db, article)
+
+
+@app.post("/api/articles/batch-read")
+async def batch_mark_read(body: BatchReadRequest, db: Session = Depends(get_db), _: None = _auth):
+    if not body.article_ids:
+        return {"marked_read": 0}
+    count = (
+        db.query(Article)
+        .filter(Article.id.in_(body.article_ids), Article.read_at.is_(None))
+        .update({"read_at": datetime.now(timezone.utc)}, synchronize_session=False)
+    )
+    db.commit()
+    return {"marked_read": count}
 
 
 @app.get("/api/articles/{article_id}", response_model=ArticleOut)
@@ -562,7 +913,63 @@ async def get_article(article_id: int, db: Session = Depends(get_db), _: None = 
     article = db.query(Article).filter(Article.id == article_id).first()
     if not article:
         raise HTTPException(status_code=404, detail="Article not found")
-    return ArticleOut.model_validate(article)
+    return _article_to_out(db, article)
+
+
+@app.post("/api/articles/{article_id}/reextract", response_model=ArticleOut)
+async def reextract_article(article_id: int, db: Session = Depends(get_db), _: None = _auth):
+    article = db.query(Article).filter(Article.id == article_id).first()
+    if not article:
+        raise HTTPException(status_code=404, detail="Article not found")
+
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(
+                f"{EXTRACTOR_BASE}/extract",
+                json={
+                    "url": article.url,
+                    "rss_title": article.title or "",
+                    "rss_summary": "",
+                    "rss_content": "",
+                },
+            )
+            resp.raise_for_status()
+            extracted = resp.json()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Extraction failed: {e}")
+
+    if extracted.get("content_html") or extracted.get("content_text"):
+        article.content_html = extracted.get("content_html")
+        article.content_text = extracted.get("content_text")
+        article.images_json = json.dumps(extracted.get("images") or [])
+        if extracted.get("author"):
+            article.author = extracted["author"]
+        if extracted.get("discussion_url"):
+            article.discussion_url = extracted["discussion_url"]
+        if extracted.get("read_time_minutes"):
+            article.reading_time = extracted["read_time_minutes"]
+        article.extraction_failed = bool(extracted.get("extraction_failed", False))
+        if (not article.title or article.title == "Untitled article") and extracted.get("title"):
+            article.title = extracted["title"]
+        db.commit()
+        db.refresh(article)
+
+    return _article_to_out(db, article)
+
+
+@app.post("/api/articles/{article_id}/rescore")
+async def rescore_article(article_id: int, db: Session = Depends(get_db), _: None = _auth):
+    article = db.query(Article).filter(Article.id == article_id).first()
+    if not article:
+        raise HTTPException(status_code=404, detail="Article not found")
+    article.score = None
+    article.scoring_status = "queued"
+    article.score_attempts = 0
+    article.next_score_attempt_at = None
+    article.score_last_error = None
+    article.score_locked_at = None
+    db.commit()
+    return {"status": "queued", "article_id": article.id}
 
 
 @app.post("/api/articles/{article_id}/read")
@@ -635,13 +1042,21 @@ async def submit_feedback(
         raise HTTPException(status_code=422, detail="value must be -1, 0, or 1")
     article.user_feedback = None if body.value == 0 else body.value
     db.commit()
+    asyncio.create_task(_invalidate_scorer_cache())
     return {"user_feedback": article.user_feedback}
 
 
 @app.get("/api/feeds", response_model=List[FeedWithCount])
 async def list_feeds(db: Session = Depends(get_db), _: None = _auth):
     results = (
-        db.query(Feed, func.count(Article.id).label("article_count"))
+        db.query(
+            Feed,
+            func.count(Article.id).label("article_count"),
+            func.sum(case((Article.read_at.is_(None), 1), else_=0)).label("unread_count"),
+            func.sum(case((Article.read_at.isnot(None), 1), else_=0)).label("read_count"),
+            func.avg(Article.score).label("avg_score"),
+            func.sum(case((Article.score >= 7.0, 1), else_=0)).label("high_signal_count"),
+        )
         .outerjoin(Article, Feed.id == Article.feed_id)
         .filter(Feed.active == True)
         .group_by(Feed.id)
@@ -649,11 +1064,22 @@ async def list_feeds(db: Session = Depends(get_db), _: None = _auth):
     )
     return [
         FeedWithCount(
-            id=feed.id, url=feed.url, name=feed.name,
-            category=feed.category, active=feed.active,
-            last_fetched=feed.last_fetched, article_count=count,
+            id=feed.id,
+            url=feed.url,
+            name=feed.name,
+            category=feed.category,
+            active=feed.active,
+            last_fetched=feed.last_fetched,
+            last_error=feed.last_error,
+            consecutive_failures=feed.consecutive_failures or 0,
+            http_status=feed.http_status,
+            article_count=int(article_count or 0),
+            unread_count=int(unread_count or 0),
+            read_count=int(read_count or 0),
+            avg_score=round(float(avg_score), 1) if avg_score is not None else None,
+            high_signal_count=int(high_signal_count or 0),
         )
-        for feed, count in results
+        for feed, article_count, unread_count, read_count, avg_score, high_signal_count in results
     ]
 
 
@@ -780,24 +1206,88 @@ async def generate_briefing_now(
     return BriefingOut.model_validate(briefing)
 
 
+_RSS_LINK_RE = re.compile(
+    r"""<link\b[^>]*rel=["']?alternate["']?[^>]*>""",
+    re.IGNORECASE,
+)
+
+
+def _discover_feed_urls_in_html(html: str, base_url: str) -> list[str]:
+    found: list[str] = []
+    for tag in _RSS_LINK_RE.findall(html or ""):
+        if not re.search(r'type=["\']?application/(rss|atom)\+xml', tag, re.IGNORECASE):
+            continue
+        href_m = re.search(r'href=["\']([^"\']+)["\']', tag, re.IGNORECASE)
+        if not href_m:
+            continue
+        resolved = urljoin(base_url, href_m.group(1).strip())
+        if resolved.startswith(("http://", "https://")) and resolved not in found:
+            found.append(resolved)
+    return found
+
+
+async def _resolve_feed_url(url: str) -> tuple[str, Optional[str]]:
+    """Validate an RSS/Atom URL, or auto-discover a feed from a website homepage."""
+    parsed = await asyncio.to_thread(feedparser.parse, url)
+    if not (parsed.bozo and not parsed.entries):
+        discovered_title = (parsed.feed.get("title") or "").strip() if hasattr(parsed, "feed") else ""
+        return url, discovered_title or None
+
+    # Auto-discovery fallback: fetch page HTML and inspect <link rel="alternate">
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get(url, headers={"User-Agent": "MakhalReader/2.0"})
+            if resp.is_success and "html" in (resp.headers.get("content-type", "").lower()):
+                for candidate in _discover_feed_urls_in_html(resp.text, str(resp.url)):
+                    c_parsed = await asyncio.to_thread(feedparser.parse, candidate)
+                    if not (c_parsed.bozo and not c_parsed.entries):
+                        title = (c_parsed.feed.get("title") or "").strip() if hasattr(c_parsed, "feed") else ""
+                        return candidate, title or None
+    except Exception:
+        pass
+
+    raise HTTPException(status_code=400, detail="Invalid or unreachable feed URL (auto-discovery found no RSS/Atom feed)")
+
+
 @app.post("/api/feeds", response_model=FeedOut)
 async def add_feed(feed_data: FeedCreate, db: Session = Depends(get_db), _: None = _auth):
-    # Validate the URL by trying to parse it
-    parsed = feedparser.parse(feed_data.url)
-    if parsed.bozo and not parsed.entries:
-        raise HTTPException(status_code=400, detail="Invalid or unreachable feed URL")
+    resolved_url, discovered_title = await _resolve_feed_url(feed_data.url.strip())
+    raw_name = (feed_data.name or "").strip()
+    final_name = (
+        discovered_title
+        if (not raw_name or raw_name == feed_data.url.strip()) and discovered_title
+        else (raw_name or urlparse(resolved_url).netloc or resolved_url)
+    )
 
-    existing = db.query(Feed).filter(Feed.url == feed_data.url).first()
+    existing = db.query(Feed).filter(Feed.url == resolved_url).first()
     if existing:
         if not existing.active:
             existing.active = True
+            existing.name = final_name
+            existing.category = feed_data.category or existing.category
             db.commit()
             db.refresh(existing)
             return FeedOut.model_validate(existing)
         raise HTTPException(status_code=409, detail="Feed already exists")
 
-    feed = Feed(url=feed_data.url, name=feed_data.name, category=feed_data.category)
+    feed = Feed(url=resolved_url, name=final_name, category=feed_data.category or "General")
     db.add(feed)
+    db.commit()
+    db.refresh(feed)
+    return FeedOut.model_validate(feed)
+
+
+@app.put("/api/feeds/{feed_id}", response_model=FeedOut)
+async def update_feed(feed_id: int, body: FeedUpdate, db: Session = Depends(get_db), _: None = _auth):
+    feed = db.query(Feed).filter(Feed.id == feed_id).first()
+    if not feed:
+        raise HTTPException(status_code=404, detail="Feed not found")
+    if body.name is not None and body.name.strip():
+        feed.name = body.name.strip()[:120]
+    if body.category is not None and body.category.strip():
+        feed.category = body.category.strip()[:60]
+    if body.active is not None:
+        feed.active = body.active
     db.commit()
     db.refresh(feed)
     return FeedOut.model_validate(feed)
@@ -811,6 +1301,66 @@ async def delete_feed(feed_id: int, db: Session = Depends(get_db), _: None = _au
     feed.active = False
     db.commit()
     return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Scoring profile settings (user-editable topics + deterministic keyword rules)
+# ---------------------------------------------------------------------------
+
+def _load_scoring_profile(db: Session) -> ScoringProfile:
+    row = db.query(AppSetting).filter(AppSetting.key == SCORING_PROFILE_KEY).first()
+    if not row:
+        return DEFAULT_SCORING_PROFILE.model_copy(deep=True)
+    try:
+        data = json.loads(row.value_json or "{}")
+        profile = ScoringProfile.model_validate(data)
+        if not profile.high_value_topics:
+            profile.high_value_topics = list(DEFAULT_SCORING_PROFILE.high_value_topics)
+        if not profile.low_value_topics:
+            profile.low_value_topics = list(DEFAULT_SCORING_PROFILE.low_value_topics)
+        profile.updated_at = row.updated_at
+        return profile
+    except Exception:
+        return DEFAULT_SCORING_PROFILE.model_copy(deep=True)
+
+
+@app.get("/api/settings/scoring-profile", response_model=ScoringProfile)
+async def get_scoring_profile_route(db: Session = Depends(get_db), _: None = _auth):
+    return _load_scoring_profile(db)
+
+
+@app.put("/api/settings/scoring-profile", response_model=ScoringProfile)
+async def update_scoring_profile_route(
+    body: ScoringProfile,
+    db: Session = Depends(get_db),
+    _: None = _auth,
+):
+    now = datetime.now(timezone.utc)
+    payload = body.model_dump(exclude={"updated_at"})
+    row = db.query(AppSetting).filter(AppSetting.key == SCORING_PROFILE_KEY).first()
+    if row:
+        row.value_json = json.dumps(payload, ensure_ascii=False)
+        row.updated_at = now
+    else:
+        row = AppSetting(
+            key=SCORING_PROFILE_KEY,
+            value_json=json.dumps(payload, ensure_ascii=False),
+            updated_at=now,
+        )
+        db.add(row)
+    db.commit()
+    asyncio.create_task(_invalidate_scorer_cache())
+    return _load_scoring_profile(db)
+
+
+@app.get("/api/internal/scoring-profile", response_model=ScoringProfile)
+def internal_scoring_profile(
+    x_internal_secret: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    if x_internal_secret != API_SECRET:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    return _load_scoring_profile(db)
 
 
 async def _sse_event_generator(request: Request, queue: asyncio.Queue) -> AsyncGenerator[str, None]:
@@ -885,7 +1435,14 @@ def internal_list_feeds(
         raise HTTPException(status_code=403, detail="Forbidden")
     feeds = db.query(Feed).filter(Feed.active == True).all()
     return [
-        {"id": feed.id, "url": feed.url, "name": feed.name, "category": feed.category}
+        {
+            "id": feed.id,
+            "url": feed.url,
+            "name": feed.name,
+            "category": feed.category,
+            "etag": feed.etag,
+            "last_modified": feed.last_modified,
+        }
         for feed in feeds
     ]
 
@@ -929,6 +1486,14 @@ def internal_feedback_examples(
         .limit(100)
         .all()
     )
+    highlighted_rows = (
+        db.query(Article.title, Article.tags_json, Article.score)
+        .join(Highlight, Highlight.article_id == Article.id)
+        .group_by(Article.id)
+        .order_by(func.max(Highlight.created_at).desc())
+        .limit(50)
+        .all()
+    )
 
     def aggregate_tags(rows: list, top_n: int) -> list[dict]:
         counts: dict[str, int] = {}
@@ -952,15 +1517,18 @@ def internal_feedback_examples(
         "liked_tags": aggregate_tags(liked_rows, top_n=10),
         "disliked_tags": aggregate_tags(disliked_rows, top_n=8),
         "bookmarked_tags": aggregate_tags(bookmarked_rows, top_n=8),
+        "highlighted_tags": aggregate_tags(highlighted_rows, top_n=8),
         "read_tags": aggregate_tags(read_rows, top_n=8),
         # Recent examples for contrastive illustration
         "liked_examples": format_examples(liked_rows, max_n=4),
         "disliked_examples": format_examples(disliked_rows, max_n=3),
         "bookmarked_examples": format_examples(bookmarked_rows, max_n=3),
+        "highlighted_examples": format_examples(highlighted_rows, max_n=3),
         # Totals so the scorer can skip if cold-start
         "total_liked": len(liked_rows),
         "total_disliked": len(disliked_rows),
         "total_bookmarked": len(bookmarked_rows),
+        "total_highlighted": len(highlighted_rows),
         "total_read": len(read_rows),
     }
 
@@ -992,12 +1560,25 @@ def internal_mark_feed_fetched(
         raise HTTPException(status_code=404, detail="Feed not found")
 
     feed.last_fetched = fetched.fetched_at or datetime.now(timezone.utc)
+    if fetched.etag is not None:
+        feed.etag = fetched.etag
+    if fetched.last_modified is not None:
+        feed.last_modified = fetched.last_modified
+    if fetched.http_status is not None:
+        feed.http_status = fetched.http_status
+    if fetched.status == "error" or fetched.error:
+        feed.last_error = (fetched.error or f"HTTP {fetched.http_status or 'error'}")[:500]
+        feed.consecutive_failures = (feed.consecutive_failures or 0) + 1
+    else:
+        feed.last_error = None
+        feed.consecutive_failures = 0
     db.commit()
     return {
         "status": "ok",
         "feed_id": feed.id,
         "last_fetched": feed.last_fetched.isoformat() if feed.last_fetched else None,
         "entry_count": fetched.entry_count,
+        "consecutive_failures": feed.consecutive_failures,
     }
 
 
@@ -1036,6 +1617,7 @@ def internal_create_article(
         feed_id=article_data.feed_id,
         title=article_data.title,
         url=article_data.url,
+        discussion_url=article_data.discussion_url,
         published_at=article_data.published_at,
         author=article_data.author,
         content_html=article_data.content_html,
@@ -1409,6 +1991,58 @@ async def normalize_article_urls(db: Session = Depends(get_db), _: None = _auth)
 # Highlights
 # ---------------------------------------------------------------------------
 
+@app.get("/api/highlights", response_model=List[HighlightWithArticleOut])
+async def list_all_highlights(
+    color: Optional[str] = Query(None),
+    search: Optional[str] = Query(None, max_length=200),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    _: None = _auth,
+):
+    query = (
+        db.query(
+            Highlight,
+            Article.title.label("article_title"),
+            Article.url.label("article_url"),
+            Article.score.label("article_score"),
+            Feed.name.label("feed_name"),
+        )
+        .join(Article, Highlight.article_id == Article.id)
+        .join(Feed, Article.feed_id == Feed.id)
+    )
+    if color and color in ("yellow", "green", "blue", "purple"):
+        query = query.filter(Highlight.color == color)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        query = query.filter(
+            or_(
+                Highlight.selected_text.ilike(like),
+                Highlight.note.ilike(like),
+                Article.title.ilike(like),
+                Feed.name.ilike(like),
+            )
+        )
+    rows = query.order_by(Highlight.created_at.desc()).offset(offset).limit(limit).all()
+    return [
+        HighlightWithArticleOut(
+            id=h.id,
+            article_id=h.article_id,
+            selected_text=h.selected_text,
+            prefix_context=h.prefix_context,
+            suffix_context=h.suffix_context,
+            color=h.color,
+            note=h.note,
+            created_at=h.created_at,
+            article_title=article_title or "",
+            article_url=article_url or "",
+            article_score=article_score,
+            feed_name=feed_name or "",
+        )
+        for h, article_title, article_url, article_score, feed_name in rows
+    ]
+
+
 @app.get("/api/articles/{article_id}/highlights", response_model=List[HighlightOut])
 async def list_highlights(article_id: int, db: Session = Depends(get_db), _: None = _auth):
     article = db.query(Article).filter(Article.id == article_id).first()
@@ -1495,6 +2129,19 @@ async def delete_highlight(
 # Ask AI — streaming Q&A on a specific article
 # ---------------------------------------------------------------------------
 
+def _build_ask_context(article: Article, max_chars: int = 24000) -> str:
+    """Keep full context up to 24k chars; for longer articles keep intro+body and conclusion."""
+    context = (article.content_text or "").strip()
+    if not context and article.content_html:
+        context = re.sub(r"<[^>]+>", " ", article.content_html)
+        context = re.sub(r"\s+", " ", context).strip()
+    if len(context) <= max_chars:
+        return context
+    head = int(max_chars * 0.75)
+    tail = max_chars - head
+    return f"{context[:head]}\n\n[… middle truncated for length …]\n\n{context[-tail:]}"
+
+
 @app.post("/api/articles/{article_id}/ask")
 async def ask_article(
     article_id: int,
@@ -1506,12 +2153,7 @@ async def ask_article(
     if not article:
         raise HTTPException(status_code=404, detail="Article not found")
 
-    context = (article.content_text or "").strip()
-    if not context and article.content_html:
-        # Rough HTML → text fallback (strip tags)
-        context = re.sub(r"<[^>]+>", " ", article.content_html)
-        context = re.sub(r"\s+", " ", context).strip()
-    context = context[:6000]
+    context = _build_ask_context(article)
 
     system_prompt = (
         "You are an expert reading assistant. The user is reading the article below and asks you questions about it.\n\n"
@@ -1527,6 +2169,18 @@ async def ask_article(
         f"Article — {article.title}\n\n{context}"
     )
 
+    user_content = body.question
+    if body.selected_text:
+        user_content = (
+            f'Selected passage from the article:\n"""\n{body.selected_text}\n"""\n\n'
+            f"Question: {body.question}"
+        )
+
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    for turn in body.history:
+        messages.append({"role": turn.role, "content": turn.content})
+    messages.append({"role": "user", "content": user_content})
+
     async def generate():
         async with _ask_semaphore:
             kind, url, api_key, model = resolve_provider()
@@ -1535,21 +2189,21 @@ async def ask_article(
                     headers = {"Content-Type": "application/json"}
                     if api_key:
                         headers["Authorization"] = f"Bearer {api_key}"
+                    ask_payload: dict = {
+                        "model": model,
+                        "messages": messages,
+                        "stream": True,
+                        "max_tokens": 3000,
+                        "temperature": 0.3,
+                    }
+                    if "openrouter.ai" in url.lower():
+                        ask_payload["reasoning"] = {"effort": "low"}
                     async with httpx.AsyncClient(timeout=60) as client:
                         async with client.stream(
                             "POST",
                             url,
                             headers=headers,
-                            json={
-                                "model": model,
-                                "messages": [
-                                    {"role": "system", "content": system_prompt},
-                                    {"role": "user", "content": body.question},
-                                ],
-                                "stream": True,
-                                "max_tokens": 1024,
-                                "temperature": 0.3,
-                            },
+                            json=ask_payload,
                         ) as resp:
                             async for line in resp.aiter_lines():
                                 if not line.startswith("data: "):
@@ -1572,12 +2226,9 @@ async def ask_article(
                             f"{url}/api/chat",
                             json={
                                 "model": model,
-                                "messages": [
-                                    {"role": "system", "content": system_prompt},
-                                    {"role": "user", "content": body.question},
-                                ],
+                                "messages": messages,
                                 "stream": True,
-                                "options": {"temperature": 0.3, "num_predict": 1024},
+                                "options": {"temperature": 0.3, "num_predict": 1200},
                             },
                         ) as resp:
                             async for line in resp.aiter_lines():
@@ -1760,6 +2411,7 @@ async def internal_score_article(
         "feed_id": article.feed_id,
         "title": article.title,
         "url": article.url,
+        "discussion_url": article.discussion_url,
         "published_at": article.published_at.isoformat() if article.published_at else None,
         "score": article.score,
         "score_details": json.loads(article.score_details_json or "{}"),

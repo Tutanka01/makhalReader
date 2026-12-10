@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { Sparkles } from 'lucide-react'
 import { useBriefing } from '../../hooks/useBriefing'
+import { useArticlesStore } from '../../store/articles'
 import { BriefingContentPane } from './BriefingContentPane'
 import { BriefingSkeleton } from './BriefingSkeleton'
 import { BriefingToolbar } from './BriefingToolbar'
@@ -25,9 +27,16 @@ interface Props {
 
 export function BriefingView({ onOpen, sidebarOpen, onToggleSidebar, onBack, mode, onToggleMode }: Props) {
   const { briefing, status, generate } = useBriefing()
+  const batchMarkRead = useArticlesStore(s => s.batchMarkRead)
+  const [windowHours, setWindowHours] = useState(24)
 
   const isFirstGenerate = status === 'generating' && !briefing
   const isRegenerating = status === 'generating' && !!briefing
+
+  const handleWindowChange = (hours: number) => {
+    setWindowHours(hours)
+    generate(hours)
+  }
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-bg-base">
@@ -38,6 +47,8 @@ export function BriefingView({ onOpen, sidebarOpen, onToggleSidebar, onBack, mod
         onRegenerate={generate}
         regenerating={status === 'generating'}
         showRegenerate={mode === 'live' && (status === 'ready' || status === 'generating')}
+        windowHours={windowHours}
+        onWindowHoursChange={handleWindowChange}
         mode={mode}
         onToggleMode={onToggleMode}
       />
@@ -50,7 +61,7 @@ export function BriefingView({ onOpen, sidebarOpen, onToggleSidebar, onBack, mod
             {(status === 'loading' || isFirstGenerate) && <BriefingSkeleton />}
 
             {(status === 'empty' || status === 'error') && (
-              <EmptyState status={status} onGenerate={generate} />
+              <EmptyState status={status} onGenerate={() => generate(windowHours)} />
             )}
 
             {briefing && status !== 'loading' && (
@@ -61,7 +72,11 @@ export function BriefingView({ onOpen, sidebarOpen, onToggleSidebar, onBack, mod
                     Régénération en cours — le briefing ci-dessous est encore le précédent.
                   </div>
                 )}
-                <BriefingContentPane briefing={briefing} onOpen={onOpen} />
+                <BriefingContentPane
+                  briefing={briefing}
+                  onOpen={onOpen}
+                  onMarkSectionRead={batchMarkRead}
+                />
               </div>
             )}
           </div>

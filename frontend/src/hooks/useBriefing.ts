@@ -19,10 +19,10 @@ export function useBriefing() {
     }
   }, [])
 
-  const generate = useCallback(async () => {
+  const generate = useCallback(async (hours = 24) => {
     setStatus('generating')
     try {
-      const res = await fetch('/api/briefings/generate?hours=24', { method: 'POST', credentials: 'include' })
+      const res = await fetch(`/api/briefings/generate?hours=${hours}`, { method: 'POST', credentials: 'include' })
       if (res.status === 404) { setBriefing(null); setStatus('empty'); return }
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       setBriefing(await res.json())

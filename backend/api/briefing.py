@@ -33,29 +33,73 @@ def compact_articles(rows: list[dict]) -> list[dict]:
 
 _SYSTEM_TEMPLATE = (
     "Tu es l'éditeur de briefing de MakhalReader, pour un ingénieur SRE/infra/IA.\n"
-    "On te donne les meilleurs articles techniques des dernières 24h (métadonnées compactes).\n"
-    "Produis un briefing matinal en {language}, dense et sans bla-bla.\n\n"
+    "On te donne les meilleurs articles techniques ({window_label}, métadonnées compactes).\n"
+    "Produis un briefing en {language}, dense et sans bla-bla.\n\n"
     "Règles:\n"
     "- Regroupe les articles par THÈME (3 à 6 sections). Ne crée pas une section par article.\n"
     "- Pour chaque section: un titre court, une synthèse d'un paragraphe (ce qui se passe, "
     "ce qui est nouveau vs déjà-vu), et une phrase 'pourquoi ça compte'.\n"
     "- Identifie les tendances transversales entre sources.\n"
-    "- Choisis AU PLUS 3 articles à vraiment ouvrir aujourd'hui (top_picks), les plus denses.\n"
+    "- Choisis AU PLUS 3 articles à vraiment ouvrir (top_picks), les plus denses.\n"
     "- N'invente aucun fait: utilise seulement les métadonnées fournies.\n"
-    "- Réfère les articles par leur id numérique uniquement.\n\n"
+    "- Réfère les articles par leur id numérique uniquement.\n"
+    "{continuity_note}\n"
     "Réponds avec un UNIQUE objet JSON valide, sans texte autour, de cette forme:\n"
     '{{"intro": "1-2 phrases", "sections": [{{"title": "...", "synthesis": "...", '
     '"why_it_matters": "...", "article_ids": [12, 45]}}], "top_picks": [45, 12, 78]}}'
 )
 
 
-def build_briefing_messages(items: list[dict], language: str) -> list[dict]:
+def _window_label(hours: int) -> str:
+    if hours >= 144:
+        return "revue hebdomadaire des 7 derniers jours"
+    if hours >= 40:
+        return f"des dernières {hours}h"
+    return "des dernières 24h"
+
+
+def _previous_briefing_topics(db: Session) -> list[str]:
+    prev = db.query(Briefing).order_by(Briefing.generated_at.desc()).first()
+    if not prev or not prev.content_json:
+        return []
+    try:
+        content = json.loads(prev.content_json)
+        return [
+            str(s.get("title", "")).strip()
+            for s in (content.get("sections") or [])
+            if isinstance(s, dict) and str(s.get("title", "")).strip()
+        ][:6]
+    except Exception:
+        return []
+
+
+def build_briefing_messages(
+    items: list[dict],
+    language: str,
+    *,
+    hours: int = 24,
+    previous_topics: Optional[list[str]] = None,
+) -> list[dict]:
+    continuity_note = ""
+    if previous_topics:
+        continuity_note = (
+            "- Sujets déjà couverts dans le briefing précédent : "
+            + ", ".join(previous_topics)
+            + ". Signale explicitement ce qui est réellement nouveau vs simple suite.\n"
+        )
     user = (
         f"Articles ({len(items)}), triés par score décroissant:\n"
         f"{json.dumps(items, ensure_ascii=False)}"
     )
     return [
-        {"role": "system", "content": _SYSTEM_TEMPLATE.format(language=language)},
+        {
+            "role": "system",
+            "content": _SYSTEM_TEMPLATE.format(
+                language=language,
+                window_label=_window_label(hours),
+                continuity_note=continuity_note,
+            ),
+        },
         {"role": "user", "content": user},
     ]
 
@@ -173,8 +217,14 @@ async def generate_briefing(db: Session, *, hours: int = 24, llm=complete_json) 
         return None
 
     by_id = {a["id"]: a for a in articles}
-    messages = build_briefing_messages(compact_articles(articles), BRIEFING_LANGUAGE)
-    raw = await llm(messages, max_tokens=2000, temperature=0.4)
+    previous_topics = _previous_briefing_topics(db)
+    messages = build_briefing_messages(
+        compact_articles(articles),
+        BRIEFING_LANGUAGE,
+        hours=hours,
+        previous_topics=previous_topics,
+    )
+    raw = await llm(messages, max_tokens=4096, temperature=0.4)
     if raw is None:
         return None
 
@@ -183,6 +233,7 @@ async def generate_briefing(db: Session, *, hours: int = 24, llm=complete_json) 
         return None
 
     content = assemble_content(parsed, by_id)
+    content["window_hours"] = hours
     _, _, _, model_used = resolve_provider()
 
     briefing = Briefing(

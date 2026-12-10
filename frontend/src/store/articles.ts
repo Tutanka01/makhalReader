@@ -17,8 +17,12 @@ interface ArticlesState {
   markRead: (id: number) => Promise<void>
   markUnread: (id: number) => Promise<void>
   markAllRead: () => Promise<void>
+  batchMarkRead: (ids: number[]) => Promise<void>
   toggleBookmark: (id: number) => Promise<void>
   submitFeedback: (id: number, value: 1 | -1 | 0) => Promise<void>
+  saveUrl: (url: string, bookmark?: boolean) => Promise<Article | null>
+  reextractArticle: (id: number) => Promise<Article | null>
+  rescoreArticle: (id: number) => Promise<boolean>
   searchArticles: (query: string) => Promise<void>
   clearSearch: () => void
   setFilter: (partial: Partial<ArticleFilter>) => void
@@ -67,10 +71,15 @@ function buildQueryParams(filter: ArticleFilter, limit: number, offset: number):
   params.set('sort', filter.sort)
   params.set('limit', String(limit))
   params.set('offset', String(offset))
-  if (filter.category && filter.category !== 'All') {
+  if (filter.feedId) {
+    params.set('feed_id', String(filter.feedId))
+  } else if (filter.category && filter.category !== 'All') {
     params.set('category', filter.category)
-  } else if (!filter.bookmarked) {
+  } else if (!filter.bookmarked && !filter.tag) {
     params.set('exclude_category', PAPER_CATEGORY)
+  }
+  if (filter.tag) {
+    params.set('tag', filter.tag)
   }
   if (filter.bookmarked) {
     params.set('bookmarked', 'true')
@@ -95,6 +104,8 @@ export const useArticlesStore = create<ArticlesState>((set, get) => ({
     bookmarked: false,
     minScore: 0,
     lens: 'all',
+    tag: null,
+    feedId: null,
   },
   loading: false,
   hasMore: true,
@@ -209,6 +220,85 @@ export const useArticlesStore = create<ArticlesState>((set, get) => ({
       get().fetchArticles(true)
     } catch (err) {
       console.error('Failed to mark all as read:', err)
+    }
+  },
+
+  batchMarkRead: async (ids: number[]) => {
+    if (!ids.length) return
+    const idSet = new Set(ids)
+    const read_at = new Date().toISOString()
+    set(state => ({
+      articles: state.articles.map(a => (idSet.has(a.id) && !a.read_at ? { ...a, read_at } : a)),
+      selectedArticle:
+        state.selectedArticle && idSet.has(state.selectedArticle.id) && !state.selectedArticle.read_at
+          ? { ...state.selectedArticle, read_at }
+          : state.selectedArticle,
+    }))
+    try {
+      await fetch('/api/articles/batch-read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ article_ids: ids }),
+      })
+    } catch (err) {
+      console.error('Failed to batch mark read:', err)
+    }
+  },
+
+  saveUrl: async (url: string, bookmark = true) => {
+    try {
+      const resp = await fetch('/api/articles/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, bookmark }),
+      })
+      if (!resp.ok) return null
+      const saved: Article = await resp.json()
+      set({ selectedId: saved.id, selectedArticle: saved })
+      return saved
+    } catch (err) {
+      console.error('Failed to save URL:', err)
+      return null
+    }
+  },
+
+  reextractArticle: async (id: number) => {
+    try {
+      const resp = await fetch(`/api/articles/${id}/reextract`, { method: 'POST' })
+      if (!resp.ok) return null
+      const updated: Article = await resp.json()
+      set(state => ({
+        selectedArticle: state.selectedArticle?.id === id ? updated : state.selectedArticle,
+        articles: state.articles.map(a =>
+          a.id === id
+            ? { ...a, extraction_failed: updated.extraction_failed, reading_time: updated.reading_time, title: updated.title }
+            : a
+        ),
+      }))
+      return updated
+    } catch (err) {
+      console.error('Failed to re-extract article:', err)
+      return null
+    }
+  },
+
+  rescoreArticle: async (id: number) => {
+    try {
+      const resp = await fetch(`/api/articles/${id}/rescore`, { method: 'POST' })
+      if (!resp.ok) return false
+      set(state => ({
+        selectedArticle:
+          state.selectedArticle?.id === id
+            ? { ...state.selectedArticle, score: null, scoring_status: 'queued' }
+            : state.selectedArticle,
+        articles: state.articles.map(a =>
+          a.id === id ? { ...a, score: null, scoring_status: 'queued' } : a
+        ),
+      }))
+      return true
+    } catch (err) {
+      console.error('Failed to re-score article:', err)
+      return false
     }
   },
 
@@ -346,7 +436,9 @@ export const useArticlesStore = create<ArticlesState>((set, get) => ({
 
       // Skip if doesn't match active filters
       if (filter.bookmarked && !article.bookmarked) return {}
-      if (!filter.bookmarked && !filter.category && article.feed_category === PAPER_CATEGORY) return {}
+      if (filter.feedId && article.feed_id !== filter.feedId) return {}
+      if (filter.tag && !(article.tags || []).some(t => t.toLowerCase() === filter.tag?.toLowerCase())) return {}
+      if (!filter.bookmarked && !filter.category && !filter.feedId && !filter.tag && article.feed_category === PAPER_CATEGORY) return {}
       if (filter.category && filter.category !== article.feed_category) return {}
       if (filter.minScore > 0 && (article.score ?? 0) < filter.minScore) return {}
       if (filter.lens !== 'all') return {}

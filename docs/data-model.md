@@ -15,7 +15,12 @@ Source de verite actuelle : `backend/api/database.py`.
 | `name` | string | Nom affiche |
 | `category` | string | Categorie UI |
 | `active` | boolean | Feed actif |
-| `last_fetched` | datetime | Dernier fetch reussi connu, si le poller le maintient |
+| `last_fetched` | datetime | Dernier fetch connu |
+| `etag` | string | En-tete HTTP `ETag` pour polling conditionnel (`304`) |
+| `last_modified` | string | En-tete HTTP `Last-Modified` pour polling conditionnel |
+| `last_error` | text | Derniere erreur HTTP/reseau du poller |
+| `consecutive_failures` | integer | Compteur d'echecs consecutifs (remis a 0 au succes) |
+| `http_status` | integer | Dernier code HTTP recu |
 
 `last_fetched` est une information operationnelle de feed, pas une preuve que
 toutes les entrees ont ete extraites ou scorees. Une implementation correcte le
@@ -31,6 +36,7 @@ colonne est `NULL`, traiter le feed comme jamais confirme par le poller courant.
 | `feed_id` | integer | FK vers `feeds.id` |
 | `title` | string | Titre final resolu |
 | `url` | string | Unique, URL normalisee/canonique |
+| `discussion_url` | string | Lien optionnel vers la discussion (HN / Lobsters / Reddit) |
 | `published_at` | datetime | Date RSS si disponible |
 | `author` | string | Auteur extrait |
 | `content_html` | text | HTML lisible |
@@ -97,6 +103,18 @@ Index important :
 Index :
 
 - `ix_highlights_article_id`
+
+### `app_settings`
+
+| Champ | Type | Notes |
+| --- | --- | --- |
+| `key` | string(64) | Cle primaire (ex: `scoring_profile`) |
+| `value_json` | text | Configuration JSON |
+| `updated_at` | datetime | Derniere mise a jour |
+
+### `articles_fts` (table virtuelle FTS5)
+
+Index plein-texte SQLite FTS5 (`content='articles'`, `content_rowid='id'`, tokenizer `unicode61 remove_diacritics 2`) synchronise automatiquement par triggers `INSERT`/`UPDATE`/`DELETE` sur `title`, `content_text`, `tags_json` et `reason`.
 
 ### `auth_sessions`
 

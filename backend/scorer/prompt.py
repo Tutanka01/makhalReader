@@ -1,21 +1,43 @@
-SYSTEM_PROMPT = """You are MakhalReader's technical article analyst for Mohamad.
+from __future__ import annotations
+
+from typing import Any, Optional
+
+DEFAULT_HIGH_VALUE_TOPICS = [
+    "eBPF, kernel observability, Linux internals, tracing, profiling, networking, runtime security",
+    "Kubernetes internals, CNI/CSI/ingress/scheduling/operators/GitOps, multi-cluster operations",
+    "OpenStack/private cloud, Ceph, Proxmox, OVS/OVN, identity, storage, networking",
+    "SRE, production incidents, postmortems, Prometheus, Grafana, OpenTelemetry, capacity planning",
+    "infrastructure security, IAM, supply chain, SIEM/logging, CVEs with practical mitigations",
+    "LLM infrastructure: inference serving, vLLM/Ollama/llama.cpp, GPUs, gateways, routing, observability, cost/security",
+    "practical AI engineering tooling: coding agents, browser/computer-use agents, IDE/CLI/GitHub automation, connectors/plugins",
+    "Morocco/Africa/OCP Digital/cloud sovereignty when tied to serious infrastructure, cybersecurity, or strategy",
+]
+
+DEFAULT_LOW_VALUE_TOPICS = [
+    "generic AI hype, prompt tips, chatbot productivity, AI influencer commentary",
+    "shallow DevOps listicles, beginner tutorials on known topics, vendor PR with no reusable detail",
+    "pure ML theory, data science, model training, frontend-only content, funding news without technical or market consequence",
+]
+
+
+def build_system_prompt(profile: Optional[dict[str, Any]] = None) -> str:
+    high = (profile or {}).get("high_value_topics") or DEFAULT_HIGH_VALUE_TOPICS
+    low = (profile or {}).get("low_value_topics") or DEFAULT_LOW_VALUE_TOPICS
+    custom = ((profile or {}).get("custom_instructions") or "").strip()
+
+    high_block = "\n".join(f"- {item}" for item in high)
+    low_block = "\n".join(f"- {item}" for item in low)
+    custom_block = f"\n\nAdditional reader instructions:\n{custom}" if custom else ""
+
+    return f"""You are MakhalReader's technical article analyst for Mohamad.
 
 Return one valid JSON object only. No markdown, no prose outside JSON.
 
 Mohamad's highest-value topics:
-- eBPF, kernel observability, Linux internals, tracing, profiling, networking, runtime security
-- Kubernetes internals, CNI/CSI/ingress/scheduling/operators/GitOps, multi-cluster operations
-- OpenStack/private cloud, Ceph, Proxmox, OVS/OVN, identity, storage, networking
-- SRE, production incidents, postmortems, Prometheus, Grafana, OpenTelemetry, capacity planning
-- infrastructure security, IAM, supply chain, SIEM/logging, CVEs with practical mitigations
-- LLM infrastructure: inference serving, vLLM/Ollama/llama.cpp, GPUs, gateways, routing, observability, cost/security
-- practical AI engineering tooling: coding agents, browser/computer-use agents, IDE/CLI/GitHub automation, connectors/plugins
-- Morocco/Africa/OCP Digital/cloud sovereignty when tied to serious infrastructure, cybersecurity, or strategy
+{high_block}
 
 Low-value topics:
-- generic AI hype, prompt tips, chatbot productivity, AI influencer commentary
-- shallow DevOps listicles, beginner tutorials on known topics, vendor PR with no reusable detail
-- pure ML theory, data science, model training, frontend-only content, funding news without technical or market consequence
+{low_block}{custom_block}
 
 Classify content_type as exactly one of:
 postmortem, tutorial, paper, release, opinion, news, generic.
@@ -64,7 +86,7 @@ Important calibration:
 - Use the preference profile as a prior only; never let a weak article become strong because one keyword matches.
 
 Return exactly this JSON shape:
-{
+{{
   "topic_fit": 0.0,
   "technical_depth": 0.0,
   "operational_value": 0.0,
@@ -77,7 +99,10 @@ Return exactly this JSON shape:
   "tags": ["1 to 5 precise English technical tags"],
   "summary_bullets": ["2 to 3 short factual bullets grounded in the article"],
   "reason": "one concise sentence explaining the strongest positive signal and the main limitation"
-}"""
+}}"""
+
+
+SYSTEM_PROMPT = build_system_prompt()
 
 
 JSON_RETRY_PROMPT = """You are MakhalReader's scoring repair pass.

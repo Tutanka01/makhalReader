@@ -10,15 +10,15 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from prompt import JSON_RETRY_PROMPT, SYSTEM_PROMPT
+from prompt import JSON_RETRY_PROMPT, SYSTEM_PROMPT, build_system_prompt
 
 app = FastAPI(title="MakhalReader Scorer")
 
-# v4: the prompt names the source feed and drops the always-empty RSS summary block.
-SCORING_VERSION = 4
+# v5: live scoring profile from API, highlight signals, and deterministic keyword rules.
+SCORING_VERSION = 5
 
 # Generic OpenAI-compatible endpoint (highest priority when set): point it at any
 # OpenAI-compatible server (vLLM, llama.cpp, LM Studio, Groq, Together, OpenAI…).
@@ -29,6 +29,8 @@ LLM_DISABLE_FALLBACK = os.getenv("LLM_DISABLE_FALLBACK", "").strip().lower() in 
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 SCORER_MODEL = os.getenv("SCORER_MODEL", "google/gemini-flash-1.5")
+SCORER_MAX_TOKENS = max(1200, int(os.getenv("SCORER_MAX_TOKENS", "4096")))
+SCORER_REASONING_EFFORT = os.getenv("SCORER_REASONING_EFFORT", "low").strip()
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://host.docker.internal:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "mistral")
 API_BASE = "http://api:8000"
@@ -55,6 +57,8 @@ MAX_RATE_LIMIT_RETRY_SECONDS = 86400
 _http_client: Optional[httpx.AsyncClient] = None
 _preference_cache: Optional[tuple[float, str]] = None
 _preference_lock = asyncio.Lock()
+_profile_cache: Optional[tuple[float, dict[str, Any]]] = None
+_profile_lock = asyncio.Lock()
 
 
 def get_http_client() -> httpx.AsyncClient:
@@ -296,19 +300,22 @@ async def post_openai_chat(
     usage: LlmUsage,
 ) -> Optional[dict]:
     started_at = time.perf_counter()
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ],
+        "temperature": 0.0,
+        "max_tokens": SCORER_MAX_TOKENS,
+    }
+    if "openrouter.ai" in url.lower() and SCORER_REASONING_EFFORT:
+        body["reasoning"] = {"effort": SCORER_REASONING_EFFORT}
     try:
         resp = await client.post(
             url,
             headers=headers,
-            json={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message},
-                ],
-                "temperature": 0.0,
-                "max_tokens": 1200,
-            },
+            json=body,
             timeout=timeout,
         )
     except Exception as e:
@@ -343,6 +350,7 @@ async def score_openai_chat_provider(
     usage: LlmUsage,
     timeout: float = 60,
     base_url: Optional[str] = None,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> Optional[ScoreResult]:
     data = await post_openai_chat(
         client,
@@ -350,7 +358,7 @@ async def score_openai_chat_provider(
         url=url,
         headers=headers,
         model=model,
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=system_prompt,
         user_message=user_message,
         timeout=timeout,
         usage=usage,
@@ -797,6 +805,7 @@ async def score_with_openai_compatible(
     article_words: int,
     summary_words: int,
     usage: LlmUsage,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> Optional[ScoreResult]:
     """Score via a generic OpenAI-compatible endpoint (LLM_BASE_URL/LLM_API_KEY/LLM_MODEL)."""
     if not LLM_BASE_URL:
@@ -818,6 +827,7 @@ async def score_with_openai_compatible(
         usage=usage,
         timeout=60,
         base_url=LLM_BASE_URL,
+        system_prompt=system_prompt,
     )
 
 
@@ -827,6 +837,7 @@ async def score_with_openrouter(
     article_words: int,
     summary_words: int,
     usage: LlmUsage,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> Optional[ScoreResult]:
     if not OPENROUTER_API_KEY or not OPENROUTER_API_KEY.startswith("sk-"):
         return None
@@ -847,6 +858,7 @@ async def score_with_openrouter(
         summary_words=summary_words,
         usage=usage,
         timeout=60,
+        system_prompt=system_prompt,
     )
 
 
@@ -856,6 +868,7 @@ async def score_with_ollama(
     article_words: int,
     summary_words: int,
     usage: LlmUsage,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> Optional[ScoreResult]:
     if not OLLAMA_URL:
         return None
@@ -867,7 +880,7 @@ async def score_with_ollama(
             json={
                 "model": OLLAMA_MODEL,
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_message},
                 ],
                 "stream": False,
@@ -956,6 +969,7 @@ async def build_preference_block(client: httpx.AsyncClient) -> Optional[str]:
             data.get("total_liked", 0)
             + data.get("total_disliked", 0)
             + data.get("total_bookmarked", 0)
+            + data.get("total_highlighted", 0)
             + data.get("total_read", 0)
         )
         if total < 3:
@@ -964,6 +978,7 @@ async def build_preference_block(client: httpx.AsyncClient) -> Optional[str]:
         liked_tags: list[dict] = data.get("liked_tags", [])
         disliked_tags: list[dict] = data.get("disliked_tags", [])
         bookmarked_tags: list[dict] = data.get("bookmarked_tags", [])
+        highlighted_tags: list[dict] = data.get("highlighted_tags", [])
         read_tags: list[dict] = data.get("read_tags", [])
         liked_examples: list[dict] = data.get("liked_examples", [])
         disliked_examples: list[dict] = data.get("disliked_examples", [])
@@ -971,6 +986,8 @@ async def build_preference_block(client: httpx.AsyncClient) -> Optional[str]:
         lines: list[str] = ["\n\n## Preference profile"]
         if liked_tags:
             lines.append("likes: " + ", ".join(e["tag"] for e in liked_tags[:7]))
+        if highlighted_tags:
+            lines.append("highlighted topics: " + ", ".join(e["tag"] for e in highlighted_tags[:6]))
         if disliked_tags:
             lines.append("avoid unless exceptional: " + ", ".join(e["tag"] for e in disliked_tags[:5]))
         if bookmarked_tags:
@@ -1006,6 +1023,92 @@ async def get_preference_block(client: httpx.AsyncClient) -> str:
         if block is not None:
             _preference_cache = (now, block)
         return block or ""
+
+
+async def fetch_scoring_profile(client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
+    """Fetch live user-editable scoring profile & keyword rules from the API."""
+    try:
+        resp = await client.get(
+            f"{API_BASE}/api/internal/scoring-profile",
+            headers=INTERNAL_HEADERS,
+            timeout=5,
+        )
+        if not resp.is_success:
+            return None
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+async def get_scoring_profile(client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
+    global _profile_cache
+    if PREFERENCE_CACHE_SECONDS <= 0:
+        return await fetch_scoring_profile(client)
+
+    async with _profile_lock:
+        now = time.monotonic()
+        if _profile_cache is not None and now - _profile_cache[0] < PREFERENCE_CACHE_SECONDS:
+            return _profile_cache[1]
+        profile = await fetch_scoring_profile(client)
+        if profile is not None:
+            _profile_cache = (now, profile)
+        return profile
+
+
+def _keyword_matches(keyword: str, haystack: str) -> bool:
+    kw = (keyword or "").strip().lower()
+    if not kw:
+        return False
+    if re.search(r"^[a-z0-9._+-]+$", kw) and len(kw) <= 24:
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", haystack))
+    return kw in haystack
+
+
+def apply_keyword_rules(
+    result: ScoreResult,
+    req: ScoreRequest,
+    profile: Optional[dict[str, Any]],
+) -> ScoreResult:
+    """Apply deterministic boost/mute keyword rules from the user's scoring profile."""
+    if not profile:
+        return result
+
+    title_and_tags = " ".join([
+        (req.title or "").lower(),
+        " ".join(t.lower() for t in (result.tags or [])),
+        (req.feed_name or "").lower(),
+    ])
+    full_haystack = title_and_tags + " " + (req.content_text or "")[:1500].lower()
+
+    adjustments = list(result.score_details.get("adjustments") or [])
+    caps = list(result.score_details.get("caps") or [])
+    score = float(result.score)
+
+    matched_mute: list[str] = []
+    for kw in profile.get("mute_keywords") or []:
+        if _keyword_matches(str(kw), title_and_tags):
+            matched_mute.append(str(kw).strip().lower())
+
+    matched_boost: list[str] = []
+    for kw in profile.get("boost_keywords") or []:
+        if _keyword_matches(str(kw), full_haystack):
+            matched_boost.append(str(kw).strip().lower())
+
+    if matched_mute:
+        if score > 2.5:
+            score = 2.5
+        for kw in matched_mute[:3]:
+            caps.append(f"mute:{kw}")
+    elif matched_boost:
+        score = min(10.0, score + 1.2)
+        for kw in matched_boost[:3]:
+            adjustments.append(f"boost:{kw}")
+
+    result.score = round(clamp(score, 0.0, 10.0), 1)
+    result.score_details["adjustments"] = adjustments
+    result.score_details["caps"] = caps
+    return result
 
 
 def format_source(feed_name: str, feed_category: str) -> str:
@@ -1045,6 +1148,16 @@ async def try_provider(call, rate_limits: list[ProviderRateLimited]) -> Optional
         return None
 
 
+@app.post("/cache/invalidate")
+async def invalidate_cache(x_internal_secret: Optional[str] = Header(None)):
+    global _preference_cache, _profile_cache
+    if x_internal_secret != API_SECRET:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    _preference_cache = None
+    _profile_cache = None
+    return {"status": "ok"}
+
+
 @app.post("/score")
 async def score_article(req: ScoreRequest):
     result: Optional[ScoreResult] = None
@@ -1052,9 +1165,13 @@ async def score_article(req: ScoreRequest):
     rate_limits: list[ProviderRateLimited] = []
     client = get_http_client()
 
-    preference_block = await get_preference_block(client)
+    preference_block, profile = await asyncio.gather(
+        get_preference_block(client),
+        get_scoring_profile(client),
+    )
+    system_prompt = build_system_prompt(profile)
     user_message, article_words, summary_words = build_user_message(req, preference_block)
-    args = (client, user_message, article_words, summary_words, usage)
+    args = (client, user_message, article_words, summary_words, usage, system_prompt)
 
     if LLM_BASE_URL:
         result = await try_provider(score_with_openai_compatible(*args), rate_limits)
@@ -1082,6 +1199,7 @@ async def score_article(req: ScoreRequest):
             detail="Scoring failed: unable to reach any LLM service or parse a valid score.",
         )
 
+    result = apply_keyword_rules(result, req, profile)
     result.score_details["llm_usage"] = usage.as_details()
     print(f"Scored article {req.article_id}: score={result.score} llm_usage={usage.as_details()}")
 

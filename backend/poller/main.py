@@ -165,14 +165,29 @@ async def mark_feed_fetched(
     feed_id: int,
     entry_count: int,
     fetched_at: str,
+    *,
+    status: str = "parsed",
+    etag: str | None = None,
+    last_modified: str | None = None,
+    http_status: int | None = None,
+    error: str | None = None,
 ) -> dict:
+    payload: dict = {
+        "fetched_at": fetched_at,
+        "entry_count": entry_count,
+        "status": status,
+    }
+    if etag is not None:
+        payload["etag"] = etag
+    if last_modified is not None:
+        payload["last_modified"] = last_modified
+    if http_status is not None:
+        payload["http_status"] = http_status
+    if error is not None:
+        payload["error"] = error[:500]
     resp = await client.post(
         f"{API_BASE}/api/internal/feeds/{feed_id}/fetched",
-        json={
-            "fetched_at": fetched_at,
-            "entry_count": entry_count,
-            "status": "parsed",
-        },
+        json=payload,
         headers=INTERNAL_HEADERS,
         timeout=30,
     )
@@ -428,6 +443,22 @@ def is_too_old(entry) -> bool:
 # Core polling logic
 # ---------------------------------------------------------------------------
 
+FEED_FETCH_HEADERS = {
+    "User-Agent": "MakhalReader/2.0 (+https://github.com/Tutanka01/makhalReader)",
+    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.8",
+}
+
+
+def extract_entry_discussion_url(entry, article_url: str) -> str | None:
+    """Capture HN / Lobsters / community comment thread URL from RSS entry."""
+    comments = getattr(entry, "comments", None)
+    if isinstance(comments, str):
+        comments = comments.strip()
+        if comments.startswith(("http://", "https://")) and normalize_url(comments) != article_url:
+            return comments
+    return None
+
+
 async def process_feed(client: httpx.AsyncClient, feed: dict):
     feed_id = feed["id"]
     feed_url = feed["url"]
@@ -435,10 +466,57 @@ async def process_feed(client: httpx.AsyncClient, feed: dict):
     log = logger.bind(feed=feed_name)
 
     log.info("Polling feed")
+    req_headers = dict(FEED_FETCH_HEADERS)
+    if feed.get("etag"):
+        req_headers["If-None-Match"] = feed["etag"]
+    if feed.get("last_modified"):
+        req_headers["If-Modified-Since"] = feed["last_modified"]
+
+    now_iso = datetime.now(tz=timezone.utc).isoformat()
     try:
-        parsed = await asyncio.to_thread(feedparser.parse, feed_url)
+        resp = await client.get(feed_url, headers=req_headers, follow_redirects=True, timeout=25)
+    except Exception as e:
+        log.error("Failed to fetch feed", error=str(e))
+        with suppress(Exception):
+            await mark_feed_fetched(client, feed_id, 0, now_iso, status="error", error=str(e))
+        return
+
+    if resp.status_code == 304:
+        log.info("Feed not modified (304)")
+        with suppress(Exception):
+            await mark_feed_fetched(
+                client,
+                feed_id,
+                0,
+                now_iso,
+                status="not_modified",
+                etag=resp.headers.get("etag") or feed.get("etag"),
+                last_modified=resp.headers.get("last-modified") or feed.get("last_modified"),
+                http_status=304,
+            )
+        return
+
+    if not resp.is_success:
+        err = f"HTTP {resp.status_code}"
+        log.error("Feed returned HTTP error", status_code=resp.status_code)
+        with suppress(Exception):
+            await mark_feed_fetched(
+                client,
+                feed_id,
+                0,
+                now_iso,
+                status="error",
+                http_status=resp.status_code,
+                error=err,
+            )
+        return
+
+    try:
+        parsed = await asyncio.to_thread(feedparser.parse, resp.content)
     except Exception as e:
         log.error("Failed to parse feed", error=str(e))
+        with suppress(Exception):
+            await mark_feed_fetched(client, feed_id, 0, now_iso, status="error", http_status=resp.status_code, error=str(e))
         return
 
     all_entries = parsed.entries
@@ -448,7 +526,11 @@ async def process_feed(client: httpx.AsyncClient, feed: dict):
             client,
             feed_id,
             len(all_entries),
-            datetime.now(tz=timezone.utc).isoformat(),
+            now_iso,
+            status="parsed",
+            etag=resp.headers.get("etag"),
+            last_modified=resp.headers.get("last-modified"),
+            http_status=resp.status_code,
         )
     except Exception as e:
         log.warning("Failed to mark feed fetched", feed_id=feed_id, error=str(e))
@@ -531,10 +613,13 @@ async def process_feed(client: httpx.AsyncClient, feed: dict):
                 log.info("Using canonical URL", original=article_url, canonical=storage_url)
                 article_url = storage_url
 
+        discussion_url = extracted.get("discussion_url") or extract_entry_discussion_url(entry, article_url)
+
         payload = {
             "feed_id": feed_id,
             "title": extracted.get("title") or rss_title,
             "url": article_url,
+            "discussion_url": discussion_url,
             "published_at": published_at,
             "author": extracted.get("author") or rss_author,
             "content_html": extracted.get("content_html"),

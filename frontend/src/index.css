@@ -292,6 +292,7 @@ html[data-theme='dark'] .reader-hero {
 
 /* Code — block */
 .reader-content pre {
+  position: relative;
   background: var(--color-bg-elevated);
   border: 1px solid var(--color-border-default);
   padding: 1.1em 1.25em;
@@ -301,6 +302,42 @@ html[data-theme='dark'] .reader-hero {
   margin: 1.75em 0;
   font-size: 0.84em;
 }
+.reader-content pre.has-code-bar {
+  padding-top: 2.6em;
+}
+.reader-content .code-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.35em 0.75em;
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: rgb(var(--c-bg-surface) / 0.75);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 11px;
+  color: var(--color-text-muted);
+  user-select: none;
+}
+.reader-content .code-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  padding: 0.15em 0.55em;
+  border-radius: 0.35rem;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 140ms, color 140ms;
+}
+.reader-content .code-copy-btn:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
 .reader-content pre code {
   background: none;
   border: none;
@@ -308,6 +345,30 @@ html[data-theme='dark'] .reader-hero {
   color: var(--color-text-primary);
   font-size: 1em;
   word-break: normal;
+}
+
+/* Syntax highlight tokens — balanced for dark & light themes */
+.hl-kw   { color: var(--color-accent-blue); font-weight: 500; }
+.hl-str  { color: var(--color-accent-green); }
+.hl-com  { color: var(--color-text-muted); font-style: italic; }
+.hl-num  { color: var(--color-accent-yellow); }
+.hl-type { color: #c084fc; }
+html[data-theme='light'] .hl-type { color: #7e22ce; }
+.hl-add  { color: var(--color-accent-green); display: block; background: rgb(var(--c-accent-green) / 0.10); }
+.hl-del  { color: var(--color-accent-red); display: block; background: rgb(var(--c-accent-red) / 0.10); }
+
+/* Embedded Reddit discussion block appended to external link-posts */
+.reader-content .reddit-discussion {
+  margin-top: 2.2em;
+  padding: 1em 1.2em;
+  border-radius: 0.65rem;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 0.88em;
+}
+.reader-content img {
+  cursor: zoom-in;
 }
 
 /* Tables */

@@ -5,7 +5,24 @@ export interface Feed {
   category: string
   active: boolean
   last_fetched: string | null
+  last_error?: string | null
+  consecutive_failures?: number
+  http_status?: number | null
   article_count?: number
+  unread_count?: number
+  read_count?: number
+  avg_score?: number | null
+  high_signal_count?: number
+}
+
+export interface RelatedArticle {
+  id: number
+  title: string
+  url: string
+  feed_name: string
+  score: number | null
+  published_at: string | null
+  created_at: string
 }
 
 /**
@@ -19,6 +36,7 @@ export interface Article {
   feed_id: number
   title: string
   url: string
+  discussion_url?: string | null
   published_at: string | null
   author: string | null
   content_html: string | null
@@ -42,6 +60,7 @@ export interface Article {
   summary_bullets: string[]
   images: string[]
   score_details?: Record<string, unknown>
+  related_articles?: RelatedArticle[]
 }
 
 export interface ArticleListItem {
@@ -49,6 +68,7 @@ export interface ArticleListItem {
   feed_id: number
   title: string
   url: string
+  discussion_url?: string | null
   published_at: string | null
   score: number | null
   tags_json: string
@@ -68,6 +88,7 @@ export interface ArticleListItem {
   tags: string[]
   summary_bullets: string[]
   score_details?: Record<string, unknown>
+  search_snippet?: string | null
 }
 
 export interface Highlight {
@@ -79,6 +100,27 @@ export interface Highlight {
   color: 'yellow' | 'green' | 'blue' | 'purple'
   note: string | null
   created_at: string
+}
+
+export interface HighlightWithArticle extends Highlight {
+  article_title: string
+  article_url: string
+  feed_name: string
+  article_score: number | null
+}
+
+export interface ScoringProfile {
+  high_value_topics: string[]
+  low_value_topics: string[]
+  boost_keywords: string[]
+  mute_keywords: string[]
+  custom_instructions: string
+  updated_at?: string | null
+}
+
+export interface AskTurn {
+  role: 'user' | 'assistant'
+  content: string
 }
 
 export interface DailyReadCount {
@@ -114,6 +156,8 @@ export interface ArticleFilter {
   bookmarked: boolean
   minScore: number  // 0 = all, 6 = 6+, 8 = 8+
   lens: ReadingLensKey
+  tag?: string | null
+  feedId?: number | null
 }
 
 export interface BriefingArticle {

@@ -28,25 +28,29 @@ Erreurs importantes :
 
 | Methode | Chemin | Description |
 | --- | --- | --- |
-| `GET` | `/api/articles` | Liste paginee des articles |
-| `GET` | `/api/articles/{article_id}` | Detail complet d'un article |
+| `GET` | `/api/articles` | Liste paginee des articles (FTS5 + filtres) |
+| `POST` | `/api/articles/save` | Sauvegarde et extrait une URL externe a la volee |
+| `GET` | `/api/articles/{article_id}` | Detail complet d'un article (+ `related_articles`) |
+| `POST` | `/api/articles/{article_id}/reextract` | Relance l'extraction HTML/texte sur l'URL |
+| `POST` | `/api/articles/{article_id}/rescore` | Remet l'article en file de scoring IA |
 | `POST` | `/api/articles/{article_id}/read` | Marque lu |
 | `POST` | `/api/articles/{article_id}/unread` | Marque non lu |
 | `POST` | `/api/articles/read-all` | Marque une selection comme lue |
+| `POST` | `/api/articles/batch-read` | Marque une liste d'IDs comme lus (utilise par Briefing) |
 | `POST` | `/api/articles/{article_id}/bookmark` | Bascule le bookmark |
-| `POST` | `/api/articles/{article_id}/feedback` | Enregistre like/dislike/neutre |
-| `POST` | `/api/articles/{article_id}/ask` | Stream une reponse IA basee sur l'article |
+| `POST` | `/api/articles/{article_id}/feedback` | Enregistre like/dislike/neutre (invalide cache scorer) |
+| `POST` | `/api/articles/{article_id}/ask` | Stream une reponse IA multi-tours (contexte 24k + `selected_text`) |
 
 Filtres usuels sur `GET /api/articles` :
 
 - `status`: `unread`, `read`, `all`
 - `sort`: `score`, `date`
 - `limit`, `offset`
-- `category`
+- `category`, `feed_id`, `tag`
 - `bookmarked=true`
 - `min_score`
 - `lens`: `latest`, `opinions`, `debates`, `practical`, `deep`
-- `search`
+- `search`: recherche FTS5 BM25 avec operateurs `tag:`, `feed:`, `score:>`, `has:highlights` et `search_snippet`
 
 Payload feedback :
 
@@ -62,10 +66,21 @@ Valeurs : `1` pour positif, `-1` pour negatif, `0` pour retirer le feedback.
 
 | Methode | Chemin | Description |
 | --- | --- | --- |
-| `GET` | `/api/feeds` | Liste les feeds avec compteur d'articles |
-| `POST` | `/api/feeds` | Ajoute un feed |
-| `DELETE` | `/api/feeds/{feed_id}` | Desactive/supprime un feed selon implementation |
+| `GET` | `/api/feeds` | Liste les feeds avec metriques ROI (`avg_score`, `high_signal_count`, `unread_count`) et sante (`last_error`, `consecutive_failures`) |
+| `POST` | `/api/feeds` | Ajoute un feed (avec auto-discovery RSS/Atom sur une URL de site) |
+| `PUT` | `/api/feeds/{feed_id}` | Modifie nom, categorie ou etat actif d'un feed |
+| `DELETE` | `/api/feeds/{feed_id}` | Desactive un feed |
 | `POST` | `/api/feeds/opml` | Importe des feeds depuis OPML |
+
+## Profil de scoring & Briefing
+
+| Methode | Chemin | Description |
+| --- | --- | --- |
+| `GET` | `/api/settings/scoring-profile` | Recupere les sujets et regles (`boost_keywords`, `mute_keywords`) |
+| `PUT` | `/api/settings/scoring-profile` | Met a jour le profil et invalide le cache `scorer` |
+| `GET` | `/api/briefings` | Historique des briefings |
+| `GET` | `/api/briefings/latest` | Dernier briefing genere |
+| `POST` | `/api/briefings/generate?hours=24` | Genere un briefing sur 24h, 48h ou 168h (avec continuite inter-jours) |
 
 Payload creation :
 
@@ -109,7 +124,8 @@ interprete comme un nouvel article score par le flux temps reel.
 
 | Methode | Chemin | Description |
 | --- | --- | --- |
-| `GET` | `/api/articles/{article_id}/highlights` | Liste les highlights |
+| `GET` | `/api/highlights` | Hub global de tous les highlights (`color`, `search`, `limit`, `offset`) |
+| `GET` | `/api/articles/{article_id}/highlights` | Liste les highlights d'un article |
 | `POST` | `/api/articles/{article_id}/highlights` | Cree un highlight |
 | `PUT` | `/api/articles/{article_id}/highlights/{highlight_id}` | Modifie couleur/note |
 | `DELETE` | `/api/articles/{article_id}/highlights/{highlight_id}` | Supprime un highlight |
@@ -134,11 +150,12 @@ Ces routes doivent toujours recevoir `X-Internal-Secret: <API_SECRET>`.
 
 | Methode | Chemin | Utilise par |
 | --- | --- | --- |
-| `GET` | `/api/internal/feeds` | `poller` |
-| `GET` | `/api/internal/feedback-examples` | `scorer` |
+| `GET` | `/api/internal/feeds` | `poller` (inclut `etag` et `last_modified`) |
+| `GET` | `/api/internal/feedback-examples` | `scorer` (inclut `highlighted_tags`) |
+| `GET` | `/api/internal/scoring-profile` | `scorer` |
 | `GET` | `/api/internal/articles/exists` | `poller` |
 | `POST` | `/api/internal/articles` | `poller` |
-| `POST` | `/api/internal/feeds/{feed_id}/fetched` | `poller` |
+| `POST` | `/api/internal/feeds/{feed_id}/fetched` | `poller` (met a jour ETag/Last-Modified/erreurs) |
 | `POST` | `/api/internal/scoring/claim` | `poller` scoring worker |
 | `POST` | `/api/internal/articles/{article_id}/score-failed` | `poller` scoring worker |
 | `GET` | `/api/internal/scoring/stats` | operations |
