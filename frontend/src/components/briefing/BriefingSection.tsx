@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowUpRight, Check, CheckCheck, Hash, Lightbulb } from 'lucide-react'
+import { ArrowUpRight, Check, CheckCheck } from 'lucide-react'
 import type { BriefingArticle, BriefingSection as Section } from '../../types'
 import { topTags } from './format'
 import { ScoreBadge } from '../ui'
@@ -20,22 +20,22 @@ export function BriefingSection({ section, articles, index, onOpen, onMarkSectio
 
   return (
     <section
-      className="briefing-rise rounded-md bg-bg-surface/80"
+      className="briefing-rise rounded-lg border border-border-subtle bg-bg-surface"
       style={{ animationDelay: `${130 + index * 60}ms` }}
     >
       <div className="border-b border-border-subtle px-4 py-4 sm:px-5">
         <div className="flex items-start gap-3">
-          <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-bg-elevated font-mono text-xs font-semibold tabular-nums text-text-secondary">
+          <span className="mt-0.5 font-mono text-xs tabular-nums text-text-muted">
             {String(index + 1).padStart(2, '0')}
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-              <h2 className="text-xl font-semibold leading-snug text-text-primary">
+              <h2 className="font-serif text-xl font-medium leading-snug text-text-primary">
                 {section.title}
               </h2>
               {linked.length > 0 && (
                 <div className="flex flex-shrink-0 items-center gap-2">
-                  <span className="text-xs text-text-muted">
+                  <span className="text-xs tabular-nums text-text-muted">
                     {linked.length} source{linked.length > 1 ? 's' : ''}
                   </span>
                   {onMarkSectionRead && unreadIds.length > 0 && !markedAll && (
@@ -45,7 +45,7 @@ export function BriefingSection({ section, articles, index, onOpen, onMarkSectio
                         setMarkedAll(true)
                         onMarkSectionRead(unreadIds)
                       }}
-                      className="inline-flex items-center gap-1 rounded-md border border-border-default px-2 py-0.5 text-[11px] font-medium text-text-secondary transition-colors hover:border-accent-green/40 hover:text-accent-green"
+                      className="inline-flex items-center gap-1 rounded-md border border-border-subtle px-2 py-0.5 text-[11px] text-text-muted transition-colors hover:border-border-default hover:text-text-primary"
                       title="Marquer tous les articles de ce thème comme lus"
                     >
                       <CheckCheck className="h-3 w-3" />
@@ -67,9 +67,8 @@ export function BriefingSection({ section, articles, index, onOpen, onMarkSectio
                 {tags.map((t) => (
                   <span
                     key={t}
-                    className="inline-flex items-center gap-1 rounded bg-bg-elevated/80 px-1.5 py-0.5 text-[10px] text-text-muted"
+                    className="rounded bg-bg-elevated px-1.5 py-0.5 text-[11px] text-text-muted"
                   >
-                    <Hash className="h-2.5 w-2.5" />
                     {t}
                   </span>
                 ))}
@@ -80,17 +79,16 @@ export function BriefingSection({ section, articles, index, onOpen, onMarkSectio
       </div>
 
       <div className="px-4 py-4 sm:px-5">
-        <p className="reader-content text-[17px] leading-relaxed text-text-secondary">
+        <p className="reader-content text-[16px] leading-relaxed text-text-secondary">
           {section.synthesis}
         </p>
 
         {section.why_it_matters && (
-          <div className="mt-4 flex gap-3 rounded-md bg-accent-yellow/8 p-3">
-            <Lightbulb className="mt-0.5 h-4 w-4 flex-shrink-0 text-accent-yellow" />
-            <div>
-              <div className="text-xs font-semibold text-accent-yellow">Pourquoi ça compte</div>
-              <p className="mt-1 text-sm leading-relaxed text-text-secondary">{section.why_it_matters}</p>
+          <div className="mt-4 border-l-2 border-border-default pl-3.5">
+            <div className="text-[11px] font-medium uppercase tracking-[0.1em] text-text-muted">
+              Pourquoi ça compte
             </div>
+            <p className="mt-1 text-sm leading-relaxed text-text-secondary">{section.why_it_matters}</p>
           </div>
         )}
 

@@ -33,6 +33,9 @@ SCORING_CONCURRENCY = max(1, int(os.getenv("SCORING_CONCURRENCY", "1")))
 SCORING_CLAIM_BATCH_SIZE = max(int(os.getenv("SCORING_CLAIM_BATCH_SIZE", "5")), SCORING_CONCURRENCY)
 SCORING_WORKER_IDLE_SECONDS = float(os.getenv("SCORING_WORKER_IDLE_SECONDS", "15"))
 SCORING_WORKER_ERROR_SECONDS = float(os.getenv("SCORING_WORKER_ERROR_SECONDS", "30"))
+# Poll freshly added feeds (onboarding, manual add, OPML import) within seconds
+# instead of waiting for the next FETCH_INTERVAL_MINUTES cycle.
+NEW_FEEDS_WATCH_SECONDS = float(os.getenv("NEW_FEEDS_WATCH_SECONDS", "10"))
 # Upper bound on how long a provider 429 pauses the whole scoring worker before it probes again.
 SCORING_RATE_LIMIT_MAX_PAUSE_SECONDS = 900
 
@@ -652,30 +655,78 @@ async def process_feed(client: httpx.AsyncClient, feed: dict):
     log.info(f"Feed done: {new_count} new articles ingested")
 
 
+# Serializes full poll cycles and new-feed catch-up polls so a feed is never polled twice concurrently.
+_poll_lock = asyncio.Lock()
+
+
 async def poll_all_feeds():
-    logger.info(
-        "Starting poll cycle",
-        max_new_per_feed=MAX_NEW_PER_FEED,
-        max_age_days=MAX_ARTICLE_AGE_DAYS,
-        score_delay_s=SCORE_DELAY_SECONDS,
-    )
-    async with httpx.AsyncClient() as client:
-        try:
-            feeds = await fetch_feeds(client)
-        except Exception as e:
-            logger.error("Failed to fetch feeds", error=str(e))
-            return
-
-        # Process feeds concurrently; durable scoring runs in its own worker loop.
-        results = await asyncio.gather(
-            *[process_feed(client, feed) for feed in feeds],
-            return_exceptions=True,
+    if _poll_lock.locked():
+        logger.info("Poll cycle skipped (another poll is already running)")
+        return
+    async with _poll_lock:
+        logger.info(
+            "Starting poll cycle",
+            max_new_per_feed=MAX_NEW_PER_FEED,
+            max_age_days=MAX_ARTICLE_AGE_DAYS,
+            score_delay_s=SCORE_DELAY_SECONDS,
         )
-        for result in results:
-            if isinstance(result, Exception):
-                logger.error("Feed processing task failed", error=compact_error(result))
+        async with httpx.AsyncClient() as client:
+            try:
+                feeds = await fetch_feeds(client)
+            except Exception as e:
+                logger.error("Failed to fetch feeds", error=str(e))
+                return
 
-    logger.info("Poll cycle complete")
+            # Process feeds concurrently; durable scoring runs in its own worker loop.
+            results = await asyncio.gather(
+                *[process_feed(client, feed) for feed in feeds],
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.error("Feed processing task failed", error=compact_error(result))
+
+        logger.info("Poll cycle complete")
+
+
+async def poll_unfetched_feeds():
+    """Immediately poll any active feed that has never been fetched yet
+    (e.g. added via first-run onboarding, FeedManager, or OPML import)."""
+    if _poll_lock.locked():
+        return
+    async with _poll_lock:
+        async with httpx.AsyncClient() as client:
+            try:
+                feeds = await fetch_feeds(client)
+            except Exception as e:
+                logger.warning("New-feeds watcher failed to list feeds", error=compact_error(e))
+                return
+
+            unfetched = [f for f in feeds if not f.get("last_fetched")]
+            if not unfetched:
+                return
+
+            logger.info("Polling newly added feeds immediately", count=len(unfetched))
+            results = await asyncio.gather(
+                *[process_feed(client, feed) for feed in unfetched],
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.error("New-feed processing task failed", error=compact_error(result))
+            logger.info("Newly added feeds poll complete", count=len(unfetched))
+
+
+async def new_feeds_watcher_loop():
+    logger.info("New-feeds watcher running", interval_s=NEW_FEEDS_WATCH_SECONDS)
+    while True:
+        await asyncio.sleep(NEW_FEEDS_WATCH_SECONDS)
+        try:
+            await poll_unfetched_feeds()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error("New-feeds watcher iteration failed", error=compact_error(e))
 
 
 # ---------------------------------------------------------------------------
@@ -713,6 +764,7 @@ async def main():
     scheduler.start()
     logger.info(f"Scheduler running, interval={FETCH_INTERVAL_MINUTES}min")
     scoring_task = asyncio.create_task(scoring_worker_loop(), name="scoring_worker")
+    watcher_task = asyncio.create_task(new_feeds_watcher_loop(), name="new_feeds_watcher")
 
     try:
         while True:
@@ -722,8 +774,11 @@ async def main():
     finally:
         scheduler.shutdown()
         scoring_task.cancel()
+        watcher_task.cancel()
         with suppress(asyncio.CancelledError):
             await scoring_task
+        with suppress(asyncio.CancelledError):
+            await watcher_task
 
 
 if __name__ == "__main__":

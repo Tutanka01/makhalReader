@@ -14,11 +14,11 @@ import {
   Link,
   List,
   MessageSquare,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   RotateCcw,
-  Sparkles,
   ThumbsDown,
   ThumbsUp,
   X,
@@ -184,6 +184,7 @@ export function ReaderView({
   const [showAskPanel, setShowAskPanel] = useState(false)
   const [askContext, setAskContext] = useState<{ selectedText?: string; initialPrompt?: string }>({})
   const [showToc, setShowToc] = useState(false)
+  const [showMoreMenu, setShowMoreMenu] = useState(false)
   const [tocItems, setTocItems] = useState<TocItem[]>([])
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [reextracting, setReextracting] = useState(false)
@@ -195,6 +196,7 @@ export function ReaderView({
   const contentRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLHeadingElement>(null)
   const progressRef = useRef<HTMLDivElement>(null)
+  const moreMenuRef = useRef<HTMLDivElement>(null)
   const progressFrameRef = useRef<number | null>(null)
   const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const articleHighlightsRef = useRef<Highlight[]>([])
@@ -211,6 +213,7 @@ export function ReaderView({
     fetchHighlights(articleId)
     setPendingSelection(null)
     setShowToc(false)
+    setShowMoreMenu(false)
     setTocItems([])
     setLightboxSrc(null)
     setAskContext({})
@@ -230,10 +233,30 @@ export function ReaderView({
       setShowAskPanel(v => !v)
       setShowHighlightList(false)
       setShowToc(false)
+      setShowMoreMenu(false)
     }
     window.addEventListener('makhal:toggle-ask', onToggleAsk)
     return () => window.removeEventListener('makhal:toggle-ask', onToggleAsk)
   }, [])
+
+  // Close overflow menu on outside click or Escape
+  useEffect(() => {
+    if (!showMoreMenu) return
+    const onPointer = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMoreMenu(false)
+    }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [showMoreMenu])
 
   useEffect(() => () => {
     if (progressFrameRef.current !== null) cancelAnimationFrame(progressFrameRef.current)
@@ -602,39 +625,12 @@ export function ReaderView({
             active={article.bookmarked}
           />
 
-          {!compact && (
-            <>
-              <span aria-hidden className="mx-1 h-4 w-px bg-border-default" />
-              <IconButton
-                onClick={() => submitFeedback(article.id, article.user_feedback === 1 ? 0 : 1)}
-                icon={ThumbsUp}
-                label={article.user_feedback === 1 ? 'Retirer « pertinent »' : 'Pertinent : améliore le scoring'}
-                active={article.user_feedback === 1}
-                tone={article.user_feedback === 1 ? 'success' : 'default'}
-              />
-              <IconButton
-                onClick={() => submitFeedback(article.id, article.user_feedback === -1 ? 0 : -1)}
-                icon={ThumbsDown}
-                label={article.user_feedback === -1 ? 'Retirer « pas pour moi »' : 'Pas pour moi : améliore le scoring'}
-                active={article.user_feedback === -1}
-                tone={article.user_feedback === -1 ? 'danger' : 'default'}
-              />
-            </>
-          )}
+          <span aria-hidden className="mx-1 hidden h-4 w-px bg-border-subtle sm:block" />
 
-          <span aria-hidden className="mx-1 hidden h-4 w-px bg-border-default sm:block" />
-          {!isPaper && tocItems.length >= 3 && (
-            <IconButton
-              onClick={() => { setShowToc(v => !v); setShowHighlightList(false) }}
-              icon={List}
-              label={`Table des matières (${tocItems.length})`}
-              active={showToc}
-            />
-          )}
           {!isPaper && (
             <span className="relative">
               <IconButton
-                onClick={() => { setShowHighlightList(v => !v); setShowAskPanel(false); setShowToc(false) }}
+                onClick={() => { setShowHighlightList(v => !v); setShowAskPanel(false); setShowToc(false); setShowMoreMenu(false) }}
                 icon={Highlighter}
                 label={`Surlignages (${articleHighlights.length})`}
                 active={showHighlightList}
@@ -648,7 +644,7 @@ export function ReaderView({
             </span>
           )}
           <IconButton
-            onClick={() => { setShowAskPanel(v => !v); setShowHighlightList(false); setShowToc(false) }}
+            onClick={() => { setShowAskPanel(v => !v); setShowHighlightList(false); setShowToc(false); setShowMoreMenu(false) }}
             icon={Bot}
             label="Poser une question à l’IA  a"
             active={showAskPanel}
@@ -661,23 +657,9 @@ export function ReaderView({
             autoReadMode={autoReadMode}
             onAutoReadMode={changeAutoReadMode}
           />
-          {!compact && (
-            <IconButton
-              onClick={handleReextract}
-              icon={RefreshCw}
-              label={reextracting ? 'Ré-extraction en cours…' : 'Ré-extraire le contenu'}
-              disabled={reextracting}
-              className={reextracting ? '[&>svg]:animate-spin' : ''}
-            />
-          )}
-          {!compact && (
-            <IconButton
-              onClick={copyLink}
-              icon={Link}
-              label={copied ? 'Lien copié' : 'Copier le lien'}
-              tone={copied ? 'success' : 'default'}
-            />
-          )}
+
+          <span aria-hidden className="mx-1 hidden h-4 w-px bg-border-subtle sm:block" />
+
           <a
             href={article.url}
             target="_blank"
@@ -688,6 +670,64 @@ export function ReaderView({
           >
             <ExternalLink className="h-4 w-4" />
           </a>
+
+          {/* Overflow menu for secondary utilities */}
+          <div ref={moreMenuRef} className="relative">
+            <IconButton
+              onClick={() => setShowMoreMenu(v => !v)}
+              icon={MoreHorizontal}
+              label="Plus d’actions"
+              active={showMoreMenu || showToc}
+            />
+            {showMoreMenu && (
+              <div
+                role="menu"
+                className="animate-pop-in absolute right-0 top-full z-30 mt-1.5 w-52 rounded-lg border border-border-default bg-bg-surface p-1 shadow-elevated"
+              >
+                {!isPaper && tocItems.length >= 3 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMoreMenu(false)
+                      setShowToc(v => !v)
+                      setShowHighlightList(false)
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+                  >
+                    <List className="h-3.5 w-3.5 text-text-muted" />
+                    <span className="flex-1">Table des matières</span>
+                    <span className="font-mono text-[10px] tabular-nums text-text-muted">{tocItems.length}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    copyLink()
+                    setShowMoreMenu(false)
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+                >
+                  <Link className="h-3.5 w-3.5 text-text-muted" />
+                  <span>{copied ? 'Lien copié' : 'Copier le lien'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={reextracting}
+                  onClick={() => {
+                    setShowMoreMenu(false)
+                    handleReextract()
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 text-text-muted ${reextracting ? 'animate-spin' : ''}`} />
+                  <span>{reextracting ? 'Ré-extraction…' : 'Ré-extraire le texte'}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Reading progress */}
@@ -1072,47 +1112,78 @@ function AnalysisCard({
 
   return (
     <section
-      aria-label="Analyse IA"
-      className="mb-9 rounded-xl border border-accent-blue/15 bg-accent-blue/[0.045] p-4 sm:p-5"
+      aria-label="Synthèse IA"
+      className="mb-8 rounded-lg border border-border-subtle bg-bg-surface/75 px-4 py-3.5 sm:px-5 sm:py-4"
     >
       <div className="flex items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
-          <Sparkles className="h-4 w-4 text-accent-blue" />
-          Analyse IA
-        </h2>
-        <div className="flex items-center gap-2">
+        <span className="text-[11px] font-medium uppercase tracking-[0.12em] text-text-muted">
+          Synthèse
+        </span>
+        <div className="flex items-center gap-1">
+          {article.score !== null && (
+            <>
+              <button
+                type="button"
+                onClick={() => onFeedback(article.user_feedback === 1 ? 0 : 1)}
+                aria-pressed={article.user_feedback === 1}
+                title={article.user_feedback === 1 ? 'Retirer « pertinent »' : 'Pertinent  u'}
+                aria-label="Pertinent"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                  article.user_feedback === 1
+                    ? 'bg-accent-green/12 text-accent-green'
+                    : 'text-text-muted hover:bg-bg-hover hover:text-text-primary'
+                }`}
+              >
+                <ThumbsUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onFeedback(article.user_feedback === -1 ? 0 : -1)}
+                aria-pressed={article.user_feedback === -1}
+                title={article.user_feedback === -1 ? 'Retirer « pas pour moi »' : 'Pas pour moi  d'}
+                aria-label="Pas pour moi"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                  article.user_feedback === -1
+                    ? 'bg-accent-red/12 text-accent-red'
+                    : 'text-text-muted hover:bg-bg-hover hover:text-text-primary'
+                }`}
+              >
+                <ThumbsDown className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
           {!pending && (
             <button
               type="button"
               onClick={onRescore}
               disabled={rescoring}
               title="Relancer le scoring IA"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
+              aria-label="Relancer le scoring IA"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
             >
-              <RotateCcw className={`h-3 w-3 ${rescoring ? 'animate-spin' : ''}`} />
-              Re-scorer
+              <RotateCcw className={`h-3.5 w-3.5 ${rescoring ? 'animate-spin' : ''}`} />
             </button>
           )}
-          <ScoreBadge score={article.score} status={article.scoring_status} />
+          <ScoreBadge score={article.score} status={article.scoring_status} compact className="ml-1" />
         </div>
       </div>
 
       {pending && !hasSummary && (
-        <p className="mt-3 text-sm leading-relaxed text-text-muted">
-          L’IA lit encore cet article. Le résumé et le score s’afficheront ici dès qu’ils seront prêts.
+        <p className="mt-2.5 text-sm leading-relaxed text-text-muted">
+          Évaluation en cours. Le résumé et le score apparaîtront ici automatiquement.
         </p>
       )}
       {failed && !hasSummary && (
-        <p className="mt-3 text-sm leading-relaxed text-text-muted">
+        <p className="mt-2.5 text-sm leading-relaxed text-text-muted">
           Le scoring IA a échoué pour cet article. Le texte reste lisible normalement.
         </p>
       )}
 
       {article.summary_bullets.length > 0 && (
-        <ul className="mt-4 space-y-2.5">
+        <ul className="mt-3 space-y-1.5">
           {article.summary_bullets.map((bullet, i) => (
-            <li key={i} className="flex gap-3 text-[15px] leading-relaxed text-text-secondary">
-              <span aria-hidden className="mt-[0.62em] h-1.5 w-1.5 flex-shrink-0 rounded-full bg-accent-blue" />
+            <li key={i} className="flex gap-2.5 text-[14px] leading-relaxed text-text-secondary">
+              <span aria-hidden className="select-none text-text-muted">—</span>
               <span>{bullet}</span>
             </li>
           ))}
@@ -1120,31 +1191,15 @@ function AnalysisCard({
       )}
 
       {reason && (
-        <p className="mt-4 text-sm leading-relaxed text-text-muted">
-          <span className="font-medium text-text-secondary">Pourquoi ce score : </span>
+        <p className="mt-3 text-xs leading-relaxed text-text-muted">
           {reason}
         </p>
       )}
 
-      {hasLenses && <ArticleLensStrip article={article} max={4} skipFresh className="mt-4" />}
-
-      {axes.length > 0 && <ScoreBreakdown axes={axes} caps={scoreCaps(details)} confidence={scoreConfidence(details)} />}
-
-      {article.score !== null && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-accent-blue/12 pt-3">
-          <span className="text-xs text-text-muted">Ce score te paraît juste ? Ton avis affine les suivants.</span>
-          <div className="flex gap-1.5">
-            <FeedbackButton
-              active={article.user_feedback === 1}
-              tone="positive"
-              onClick={() => onFeedback(article.user_feedback === 1 ? 0 : 1)}
-            />
-            <FeedbackButton
-              active={article.user_feedback === -1}
-              tone="negative"
-              onClick={() => onFeedback(article.user_feedback === -1 ? 0 : -1)}
-            />
-          </div>
+      {(hasLenses || axes.length > 0) && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
+          {hasLenses ? <ArticleLensStrip article={article} max={4} compact skipFresh /> : <span />}
+          {axes.length > 0 && <ScoreBreakdown axes={axes} caps={scoreCaps(details)} confidence={scoreConfidence(details)} />}
         </div>
       )}
     </section>
@@ -1162,9 +1217,9 @@ function ScoreBreakdown({
   confidence: number | null
 }) {
   return (
-    <details className="group mt-4">
-      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-text-muted transition-colors hover:text-text-primary [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />
+    <details className="group w-full">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-xs text-text-muted transition-colors hover:text-text-primary [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" />
         Détail du score
       </summary>
       <div className="mt-3 grid grid-cols-2 gap-x-5 gap-y-2.5 sm:grid-cols-3">
@@ -1172,11 +1227,11 @@ function ScoreBreakdown({
           <div key={axis.key} className="min-w-0">
             <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px]">
               <span className="truncate text-text-secondary">{axis.label}</span>
-              <span className="tabular-nums text-text-muted">{axis.value.toFixed(1)}</span>
+              <span className="font-mono tabular-nums text-text-muted">{axis.value.toFixed(1)}</span>
             </div>
             <div className="h-1 overflow-hidden rounded-full bg-bg-elevated">
               <div
-                className={`h-full rounded-full ${axis.penalty ? 'bg-accent-red/70' : 'bg-accent-blue'}`}
+                className={`h-full rounded-full ${axis.penalty ? 'bg-accent-red/70' : 'bg-text-secondary'}`}
                 style={{ width: `${(axis.value / AXIS_MAX) * 100}%` }}
               />
             </div>
@@ -1185,40 +1240,10 @@ function ScoreBreakdown({
       </div>
       {(caps.length > 0 || confidence !== null) && (
         <p className="mt-3 text-xs leading-relaxed text-text-muted">
-          {confidence !== null && <>Confiance de l’IA : {Math.round(confidence * 100)} %. </>}
-          {caps.length > 0 && <>Score plafonné : {caps.join(', ')}.</>}
+          {confidence !== null && <>Confiance : {Math.round(confidence * 100)} %. </>}
+          {caps.length > 0 && <>Plafonné : {caps.join(', ')}.</>}
         </p>
       )}
     </details>
-  )
-}
-
-function FeedbackButton({
-  active,
-  tone,
-  onClick,
-}: {
-  active: boolean
-  tone: 'positive' | 'negative'
-  onClick: () => void
-}) {
-  const Icon = tone === 'positive' ? ThumbsUp : ThumbsDown
-  const label = tone === 'positive' ? 'Pertinent' : 'Pas pour moi'
-  const activeClass = tone === 'positive'
-    ? 'border-accent-green/30 bg-accent-green/12 text-accent-green'
-    : 'border-accent-red/30 bg-accent-red/12 text-accent-red'
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={`
-        inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors touch:h-10
-        ${active ? activeClass : 'border-border-default text-text-secondary hover:bg-bg-hover hover:text-text-primary'}
-      `}
-    >
-      <Icon className="h-3.5 w-3.5" />
-      {label}
-    </button>
   )
 }

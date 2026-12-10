@@ -80,16 +80,6 @@ export function missionFromFilter(filter: ArticleFilter): MissionKey {
   return 'inbox'
 }
 
-function toneTextClass(tone: MissionTone) {
-  switch (tone) {
-    case 'green': return 'text-accent-green'
-    case 'yellow': return 'text-accent-yellow'
-    case 'red': return 'text-accent-red'
-    case 'neutral': return 'text-text-secondary'
-    default: return 'text-accent-blue'
-  }
-}
-
 interface MissionSelectProps {
   value: MissionKey
   count: number
@@ -133,11 +123,9 @@ export function MissionSelect({ value, count, onChange }: MissionSelectProps) {
           ${open ? 'bg-bg-hover' : 'hover:bg-bg-hover'}
         `}
       >
-        <span className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-bg-elevated ${toneTextClass(active.tone)}`}>
-          <ActiveIcon className="h-3.5 w-3.5" />
-        </span>
+        <ActiveIcon className="h-4 w-4 flex-shrink-0 text-text-secondary" />
         <span className="truncate text-sm font-semibold text-text-primary">{active.label}</span>
-        <span className="flex-shrink-0 text-xs tabular-nums text-text-muted">{count}</span>
+        <span className="flex-shrink-0 font-mono text-xs tabular-nums text-text-muted">{count}</span>
         <ChevronDown
           className={`ml-auto h-3.5 w-3.5 flex-shrink-0 text-text-muted transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
         />
@@ -147,7 +135,7 @@ export function MissionSelect({ value, count, onChange }: MissionSelectProps) {
         <div
           role="listbox"
           aria-label="Mission de lecture"
-          className="absolute left-0 top-full z-30 mt-1.5 w-72 rounded-lg border border-border-default bg-bg-surface p-1 shadow-xl"
+          className="animate-pop-in absolute left-0 top-full z-30 mt-1.5 w-72 rounded-lg border border-border-default bg-bg-surface p-1 shadow-elevated"
         >
           {MISSION_OPTIONS.map(mission => {
             const Icon = mission.icon
@@ -165,14 +153,12 @@ export function MissionSelect({ value, count, onChange }: MissionSelectProps) {
                   ${selected ? 'bg-bg-elevated' : 'hover:bg-bg-hover'}
                 `}
               >
-                <span className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-bg-elevated ${toneTextClass(mission.tone)}`}>
-                  <Icon className="h-3.5 w-3.5" />
-                </span>
+                <Icon className={`h-4 w-4 flex-shrink-0 ${selected ? 'text-text-primary' : 'text-text-muted'}`} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-semibold text-text-primary">{mission.label}</span>
+                  <span className="block truncate text-xs font-medium text-text-primary">{mission.label}</span>
                   <span className="block truncate text-[11px] text-text-muted">{mission.description}</span>
                 </span>
-                {selected && <Check className="h-3.5 w-3.5 flex-shrink-0 text-accent-blue" />}
+                {selected && <Check className="h-3.5 w-3.5 flex-shrink-0 text-text-primary" />}
               </button>
             )
           })}

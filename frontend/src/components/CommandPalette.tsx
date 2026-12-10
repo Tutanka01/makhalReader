@@ -190,7 +190,7 @@ export function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Palette de commandes"
-        className="animate-pop-in w-full max-w-lg overflow-hidden rounded-2xl border border-border-default bg-bg-surface shadow-elevated"
+        className="animate-pop-in w-full max-w-lg overflow-hidden rounded-xl border border-border-default bg-bg-surface shadow-elevated"
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-border-subtle px-4 py-3">

@@ -579,14 +579,11 @@ function EmptyReaderState({
         />
       </div>
       <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-        <div className="mb-5 flex h-14 w-14 items-center justify-center rounded-xl bg-accent-blue/10 text-accent-blue">
-          <Radar className="h-6 w-6" />
-        </div>
-        <h2 className="mb-1.5 text-base font-semibold text-text-primary">
-          {cleanName ? `Bonjour ${cleanName}, choisis un article à lire` : 'Choisis un article à lire'}
+        <h2 className="font-serif text-xl font-medium tracking-tight text-text-primary">
+          {cleanName ? `Bonjour ${cleanName}.` : 'Choisis un article à lire.'}
         </h2>
-        <p className="mb-6 max-w-xs text-sm leading-relaxed text-text-muted">
-          Les mieux notés par l’IA sont en haut de la liste.
+        <p className="mb-7 mt-1.5 max-w-xs text-xs leading-relaxed text-text-muted">
+          Les articles les plus pertinents sont classés en tête de liste.
         </p>
         <div className="grid grid-cols-[auto_auto] items-center gap-x-3 gap-y-2 text-left text-xs text-text-muted">
           <span className="flex justify-end gap-1"><Kbd>j</Kbd><Kbd>k</Kbd></span>

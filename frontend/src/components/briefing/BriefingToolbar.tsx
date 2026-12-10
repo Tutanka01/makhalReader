@@ -1,4 +1,4 @@
-import { ArrowLeft, CalendarDays, PanelLeftClose, PanelLeftOpen, RefreshCw, Sparkles } from 'lucide-react'
+import { ArrowLeft, CalendarDays, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react'
 import { IconButton } from '../ui'
 
 type Mode = 'live' | 'history'
@@ -53,8 +53,7 @@ export function BriefingToolbar({
             label="Retour aux articles"
           />
         )}
-        <span className="ml-1 flex items-center gap-1.5 text-sm font-semibold text-text-primary">
-          <Sparkles className="h-3.5 w-3.5 text-accent-blue" />
+        <span className="ml-1 text-sm font-semibold text-text-primary">
           {mode === 'history' ? 'Archive' : 'Briefing'}
         </span>
       </div>

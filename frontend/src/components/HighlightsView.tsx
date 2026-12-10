@@ -144,9 +144,8 @@ export function HighlightsView({ onOpenArticle }: HighlightsViewProps) {
       {/* Toolbar */}
       <div className="flex h-[52px] flex-shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-bg-surface px-3 sm:px-4">
         <div className="flex items-center gap-2">
-          <Highlighter className="h-4 w-4 text-accent-yellow" />
-          <h2 className="text-sm font-semibold text-text-primary">Notes & Surlignages</h2>
-          <span className="rounded-full bg-bg-elevated px-2 py-0.5 text-xs tabular-nums text-text-muted">
+          <h2 className="ml-1 text-sm font-semibold text-text-primary">Notes & Surlignages</h2>
+          <span className="font-mono text-xs tabular-nums text-text-muted">
             {items.length}
           </span>
         </div>
@@ -155,7 +154,7 @@ export function HighlightsView({ onOpenArticle }: HighlightsViewProps) {
             type="button"
             onClick={copyMarkdown}
             disabled={!items.length}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40"
             title="Copier en Markdown (Obsidian)"
           >
             {copiedMd ? <Check className="h-3.5 w-3.5 text-accent-green" /> : <Copy className="h-3.5 w-3.5" />}
@@ -165,7 +164,7 @@ export function HighlightsView({ onOpenArticle }: HighlightsViewProps) {
             type="button"
             onClick={downloadMarkdown}
             disabled={!items.length}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent-blue/12 px-2.5 text-xs font-medium text-accent-blue transition-colors hover:bg-accent-blue/20 disabled:opacity-40"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-40"
             title="Télécharger en fichier .md"
           >
             <Download className="h-3.5 w-3.5" />
@@ -176,7 +175,7 @@ export function HighlightsView({ onOpenArticle }: HighlightsViewProps) {
 
       {/* Filter bar */}
       <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-bg-base px-4 py-2.5">
-        <div className="flex min-w-[200px] flex-1 items-center gap-2 rounded-lg border border-border-subtle bg-bg-surface px-2.5 py-1.5 focus-within:border-accent-blue/50">
+        <div className="flex min-w-[200px] flex-1 items-center gap-2 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 focus-within:border-text-secondary">
           <Search className="h-3.5 w-3.5 text-text-muted" />
           <input
             type="search"
@@ -198,10 +197,10 @@ export function HighlightsView({ onOpenArticle }: HighlightsViewProps) {
               key={c.id}
               type="button"
               onClick={() => setColor(c.id)}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors ${
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${
                 color === c.id
-                  ? 'border-accent-blue/40 bg-accent-blue/12 text-text-primary'
-                  : 'border-transparent text-text-muted hover:bg-bg-hover hover:text-text-primary'
+                  ? 'bg-bg-elevated text-text-primary'
+                  : 'text-text-muted hover:bg-bg-hover hover:text-text-primary'
               }`}
             >
               {c.dot && <span className="h-2 w-2 rounded-full" style={{ background: c.dot }} />}
@@ -222,9 +221,7 @@ export function HighlightsView({ onOpenArticle }: HighlightsViewProps) {
 
           {!loading && items.length === 0 && (
             <div className="flex flex-col items-center justify-center py-20 text-center">
-              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-bg-surface text-accent-yellow">
-                <Highlighter className="h-5 w-5" />
-              </div>
+              <Highlighter className="mb-3 h-5 w-5 text-text-muted" />
               <p className="text-sm font-medium text-text-primary">Aucun surlignage trouvé</p>
               <p className="mt-1 max-w-xs text-xs leading-relaxed text-text-muted">
                 Sélectionne un passage dans n’importe quel article pour le surligner, l’annoter et le retrouver ici.
@@ -235,7 +232,7 @@ export function HighlightsView({ onOpenArticle }: HighlightsViewProps) {
           {!loading && items.map(h => (
             <article
               key={h.id}
-              className={`rounded-xl border border-border-subtle border-l-[3px] bg-bg-surface p-4 ${COLOR_BORDER[h.color] || 'border-l-accent-yellow'}`}
+              className={`rounded-lg border border-border-subtle border-l-2 bg-bg-surface p-4 ${COLOR_BORDER[h.color] || 'border-l-accent-yellow'}`}
             >
               <div className="mb-2.5 flex items-start justify-between gap-3">
                 <button
@@ -295,7 +292,7 @@ export function HighlightsView({ onOpenArticle }: HighlightsViewProps) {
                     <button
                       type="button"
                       onClick={() => handleSaveNote(h)}
-                      className="rounded-md bg-accent-blue px-3 py-1 text-xs font-semibold text-on-accent"
+                      className="rounded-md bg-text-primary px-3 py-1 text-xs font-medium text-bg-base transition-opacity hover:opacity-90"
                     >
                       Enregistrer
                     </button>

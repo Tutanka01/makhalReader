@@ -134,14 +134,15 @@ export function NavRail({
         })}
       </div>
 
-      <div className="mt-auto flex flex-col items-center gap-1">
+      <div className="mt-auto flex flex-col items-center gap-0.5">
         {onOpenCommandPalette && (
           <ActionButton icon={BookmarkPlus} label="Palette / Sauvegarder URL  ⌘K" onClick={onOpenCommandPalette} />
         )}
         {onOpenScoringProfile && (
-          <ActionButton icon={SlidersHorizontal} label="Profil IA & Règles" onClick={onOpenScoringProfile} />
+          <ActionButton icon={SlidersHorizontal} label="Profil de lecture" onClick={onOpenScoringProfile} />
         )}
         <ActionButton icon={Settings2} label="Gérer les sources" onClick={onOpenFeedManager} />
+        <span aria-hidden className="my-1.5 h-px w-6 bg-border-subtle" />
         <ActionButton
           icon={theme === 'light' ? Moon : Sun}
           label={theme === 'light' ? 'Passer en mode sombre' : 'Passer en mode clair'}

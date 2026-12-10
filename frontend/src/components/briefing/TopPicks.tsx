@@ -1,4 +1,4 @@
-import { ArrowUpRight, Clock, Star } from 'lucide-react'
+import { ArrowUpRight } from 'lucide-react'
 import type { BriefingArticle } from '../../types'
 import { ScoreBadge } from '../ui'
 
@@ -14,12 +14,11 @@ export function TopPicks({ ids, articles, onOpen }: Props) {
 
   return (
     <section className="briefing-rise" style={{ animationDelay: '70ms' }}>
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
-          <Star className="h-4 w-4 text-accent-blue" />
+      <div className="mb-3 flex items-baseline justify-between gap-3">
+        <h2 className="text-[11px] font-medium uppercase tracking-[0.12em] text-text-muted">
           Priorités de lecture
         </h2>
-        <span className="text-xs text-text-muted">{picks.length} articles</span>
+        <span className="font-mono text-[11px] tabular-nums text-text-muted">{picks.length}</span>
       </div>
 
       <ol className="grid gap-2 md:grid-cols-2">
@@ -29,11 +28,11 @@ export function TopPicks({ ids, articles, onOpen }: Props) {
             <li key={a.id}>
               <button
                 onClick={() => onOpen(a.id)}
-                className={`group flex h-full w-full items-start gap-3 rounded-md bg-bg-surface/80 p-3.5 text-left transition-colors hover:bg-bg-hover ${
+                className={`group flex h-full w-full items-start gap-3 rounded-lg border border-border-subtle bg-bg-surface p-3.5 text-left transition-colors hover:border-border-default hover:bg-bg-elevated/40 ${
                   a.read_at ? 'opacity-55' : ''
                 }`}
               >
-                <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md bg-bg-elevated font-mono text-xs font-semibold tabular-nums text-text-secondary">
+                <span className="mt-0.5 font-mono text-xs tabular-nums text-text-muted">
                   {String(i + 1).padStart(2, '0')}
                 </span>
 
@@ -44,9 +43,7 @@ export function TopPicks({ ids, articles, onOpen }: Props) {
                     {a.reading_time ? (
                       <>
                         <span className="text-border-default">·</span>
-                        <span className="inline-flex items-center gap-0.5">
-                          <Clock className="h-3 w-3" /> {a.reading_time} min
-                        </span>
+                        <span className="tabular-nums">{a.reading_time} min</span>
                       </>
                     ) : null}
                   </span>

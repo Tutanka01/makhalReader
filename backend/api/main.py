@@ -1309,6 +1309,7 @@ async def complete_onboarding_route(
             if existing:
                 if not existing.active:
                     existing.active = True
+                    existing.last_fetched = None
                     feeds_reactivated += 1
             else:
                 db.add(Feed(url=f_data["url"], name=f_data["name"], category=f_data["category"], active=True))
@@ -1441,6 +1442,7 @@ def internal_list_feeds(
             "category": feed.category,
             "etag": feed.etag,
             "last_modified": feed.last_modified,
+            "last_fetched": feed.last_fetched.isoformat() if feed.last_fetched else None,
         }
         for feed in feeds
     ]
