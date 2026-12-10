@@ -37,6 +37,8 @@ from database import AppSetting, Article, Briefing, Feed, Highlight, SessionLoca
 from briefing import generate_briefing
 from llm import resolve_provider
 from models import (
+    ApplyStarterPacksOut,
+    ApplyStarterPacksRequest,
     ArticleListItem,
     ArticleOut,
     AskRequest,
@@ -1121,6 +1123,68 @@ async def _resolve_feed_url(url: str) -> tuple[str, Optional[str]]:
         pass
 
     raise HTTPException(status_code=400, detail="Invalid or unreachable feed URL (auto-discovery found no RSS/Atom feed)")
+
+
+@app.post("/api/feeds/starter-packs", response_model=ApplyStarterPacksOut)
+async def apply_starter_packs(
+    body: ApplyStarterPacksRequest,
+    db: Session = Depends(get_db),
+    _: None = _auth,
+):
+    """Install all (or selected) curated feeds from starter packs without removing existing feeds."""
+    catalog_by_url: dict[str, dict] = {}
+    for pack in STARTER_FEED_PACKS:
+        for f in pack["feeds"]:
+            catalog_by_url.setdefault(f["url"], f)
+
+    selected_feeds: list[dict] = []
+    seen_urls: set[str] = set()
+    for domain in body.domains:
+        pack = STARTER_PACKS_BY_DOMAIN.get(domain)
+        if not pack:
+            continue
+        for f in pack["feeds"]:
+            if f["url"] not in seen_urls:
+                seen_urls.add(f["url"])
+                selected_feeds.append(f)
+
+    for url in body.feed_urls:
+        item = catalog_by_url.get(url)
+        if item and item["url"] not in seen_urls:
+            seen_urls.add(item["url"])
+            selected_feeds.append(item)
+
+    if not selected_feeds:
+        raise HTTPException(status_code=400, detail="No valid starter pack or catalog feed selected")
+
+    existing_by_url = {f.url: f for f in db.query(Feed).all()}
+    added = 0
+    reactivated = 0
+    skipped = 0
+
+    for f_data in selected_feeds:
+        existing = existing_by_url.get(f_data["url"])
+        if existing:
+            if not existing.active:
+                existing.active = True
+                existing.name = f_data["name"]
+                existing.category = f_data["category"]
+                reactivated += 1
+            else:
+                skipped += 1
+        else:
+            new_feed = Feed(
+                url=f_data["url"],
+                name=f_data["name"],
+                category=f_data["category"],
+                active=True,
+            )
+            db.add(new_feed)
+            existing_by_url[f_data["url"]] = new_feed
+            added += 1
+
+    db.commit()
+    return ApplyStarterPacksOut(added=added, reactivated=reactivated, skipped=skipped)
 
 
 @app.post("/api/feeds", response_model=FeedOut)

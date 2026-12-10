@@ -1,8 +1,8 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
-import { X, Plus, Upload, Download, Rss, Loader2, Trash2, AlertCircle, CheckCircle2, Pencil, Check } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { X, Plus, Upload, Download, Rss, Loader2, Trash2, AlertCircle, CheckCircle2, Pencil, Check, ChevronDown } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { fr } from 'date-fns/locale'
-import type { Feed } from '../types'
+import type { Feed, StarterFeedPack } from '../types'
 
 interface FeedManagerPanelProps {
   open: boolean
@@ -52,11 +52,68 @@ export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange, onSelect
   const [editingId, setEditingId] = useState<number | null>(null)
   const [editName, setEditName] = useState('')
   const [editCategory, setEditCategory] = useState('')
-  const [sortMode, setSortMode] = useState<'category' | 'roi' | 'errors'>('category')
+  const [sortMode, setSortMode] = useState<'category' | 'roi' | 'errors' | 'catalog'>('category')
+  const [starterPacks, setStarterPacks] = useState<StarterFeedPack[]>([])
+  const [packsLoading, setPacksLoading] = useState(false)
+  const [expandedDomain, setExpandedDomain] = useState<string | null>('cloud-infra')
+  const [installingKey, setInstallingKey] = useState<string | null>(null)
   const confirmTimers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
   const [importMsg, setImportMsg] = useState('')
+
+  const existingFeedUrls = useMemo(() => new Set(feeds.map(f => f.url)), [feeds])
+
+  useEffect(() => {
+    if (!open || sortMode !== 'catalog' || starterPacks.length > 0) return
+    let active = true
+    setPacksLoading(true)
+    fetch('/api/settings/starter-packs', { credentials: 'include' })
+      .then(r => (r.ok ? r.json() : []))
+      .then((data: StarterFeedPack[]) => {
+        if (active && Array.isArray(data)) setStarterPacks(data)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setPacksLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [open, sortMode, starterPacks.length])
+
+  const handleInstallCatalog = async (
+    payload: { domains?: string[]; feed_urls?: string[] },
+    key: string,
+    label: string,
+  ) => {
+    setInstallingKey(key)
+    setImportMsg('')
+    try {
+      const res = await fetch('/api/feeds/starter-packs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      })
+      if (res.ok) {
+        const data = await res.json()
+        const totalNew = (data.added ?? 0) + (data.reactivated ?? 0)
+        setImportMsg(
+          totalNew > 0
+            ? `${totalNew} source${totalNew > 1 ? 's' : ''} ajoutée${totalNew > 1 ? 's' : ''} (${label})`
+            : `Déjà abonné (${label})`,
+        )
+        onFeedsChange()
+      } else {
+        setImportMsg('Impossible d’ajouter ce pack.')
+      }
+    } catch {
+      setImportMsg('Erreur réseau.')
+    } finally {
+      setInstallingKey(null)
+    }
+  }
 
   const categories = [...new Set(feeds.map(f => f.category))].sort()
   const brokenCount = useMemo(() => feeds.filter(f => (f.consecutive_failures ?? 0) > 0).length, [feeds])
@@ -228,12 +285,13 @@ export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange, onSelect
           </div>
         )}
 
-        {/* Sort / ROI bar */}
+        {/* Sort / ROI / Catalog bar */}
         <div className="flex items-center gap-1 border-b border-border-subtle bg-bg-base/60 px-3 py-2">
           {([
             ['category', 'Catégories'],
-            ['roi', 'Signal / ROI'],
+            ['roi', 'Signal'],
             ['errors', brokenCount > 0 ? `Erreurs (${brokenCount})` : 'Santé'],
+            ['catalog', 'Catalogue'],
           ] as const).map(([key, label]) => (
             <button
               key={key}
@@ -250,12 +308,121 @@ export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange, onSelect
           ))}
         </div>
 
-        {/* Feed list */}
+        {/* Feed list or Curated Catalog */}
         <div className="flex-1 overflow-y-auto">
-          {(sortMode === 'category'
-            ? categories.map(category => ({ key: category, title: category, list: feeds.filter(f => f.category === category) }))
-            : [{ key: sortMode, title: sortMode === 'roi' ? 'Trié par score moyen IA' : 'Trié par erreurs récentes', list: sortedFlatFeeds }]
-          ).map(group => (
+          {sortMode === 'catalog' ? (
+            <div className="divide-y divide-border-subtle">
+              {packsLoading ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-xs text-text-muted">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Chargement du catalogue…
+                </div>
+              ) : (
+                starterPacks.map(pack => {
+                  const followedCount = pack.feeds.filter(f => existingFeedUrls.has(f.url)).length
+                  const missingCount = pack.feeds.length - followedCount
+                  const isExpanded = expandedDomain === pack.domain
+                  const isInstallingPack = installingKey === `pack:${pack.domain}`
+
+                  return (
+                    <div key={pack.domain} className="bg-bg-surface">
+                      <div className="flex items-start justify-between gap-3 px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedDomain(isExpanded ? null : pack.domain)}
+                          className="min-w-0 flex-1 text-left group"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <ChevronDown
+                              className={`h-3.5 w-3.5 flex-shrink-0 text-text-muted transition-transform duration-150 ${
+                                isExpanded ? 'rotate-0' : '-rotate-90'
+                              }`}
+                            />
+                            <span className="truncate text-xs font-semibold text-text-primary group-hover:text-accent-blue transition-colors">
+                              {pack.label}
+                            </span>
+                            <span className="font-mono text-[10px] tabular-nums text-text-muted">
+                              {followedCount}/{pack.feeds.length}
+                            </span>
+                          </div>
+                          <p className="mt-1 pl-5 text-[11px] leading-relaxed text-text-secondary">
+                            {pack.description}
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={missingCount === 0 || isInstallingPack}
+                          onClick={() => handleInstallCatalog({ domains: [pack.domain] }, `pack:${pack.domain}`, pack.label)}
+                          className={`flex-shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            missingCount === 0
+                              ? 'text-text-muted cursor-default'
+                              : 'bg-text-primary text-bg-base hover:opacity-90 disabled:opacity-50'
+                          }`}
+                        >
+                          {isInstallingPack ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : missingCount === 0 ? (
+                            'Suivi'
+                          ) : (
+                            `+${missingCount}`
+                          )}
+                        </button>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="border-t border-border-subtle bg-bg-base/40 divide-y divide-border-subtle">
+                          {pack.feeds.map(item => {
+                            const subscribed = existingFeedUrls.has(item.url)
+                            const isInstallingItem = installingKey === `url:${item.url}`
+                            return (
+                              <div
+                                key={item.url}
+                                className="flex items-center justify-between gap-2.5 pl-9 pr-4 py-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-xs text-text-primary">
+                                    {item.name}
+                                  </div>
+                                  {item.note && (
+                                    <div className="truncate text-[10px] text-text-muted mt-0.5">
+                                      {item.note}
+                                    </div>
+                                  )}
+                                </div>
+                                {subscribed ? (
+                                  <span className="flex-shrink-0 text-[10px] font-mono text-text-muted">
+                                    Suivie
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isInstallingItem}
+                                    onClick={() => handleInstallCatalog({ feed_urls: [item.url] }, `url:${item.url}`, item.name)}
+                                    className="flex-shrink-0 rounded-md border border-border-default px-2 py-1 text-[10px] font-medium text-text-secondary transition-colors hover:border-text-secondary hover:text-text-primary disabled:opacity-50"
+                                    aria-label={`Ajouter ${item.name}`}
+                                  >
+                                    {isInstallingItem ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      'Ajouter'
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          ) : (
+            (sortMode === 'category'
+              ? categories.map(category => ({ key: category, title: category, list: feeds.filter(f => f.category === category) }))
+              : [{ key: sortMode, title: sortMode === 'roi' ? 'Trié par score moyen IA' : 'Trié par erreurs récentes', list: sortedFlatFeeds }]
+            ).map(group => (
             <div key={group.key}>
               <div className="px-4 py-1.5 bg-bg-elevated border-b border-border-subtle">
                 <span className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">
@@ -415,7 +582,8 @@ export function FeedManagerPanel({ open, onClose, feeds, onFeedsChange, onSelect
                 )
               })}
             </div>
-          ))}
+          ))
+          )}
         </div>
 
         {/* Add feed form */}

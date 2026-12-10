@@ -625,6 +625,26 @@ export function ReaderView({
             active={article.bookmarked}
           />
 
+          {!compact && (
+            <>
+              <span aria-hidden className="mx-1 h-4 w-px bg-border-subtle" />
+              <IconButton
+                onClick={() => submitFeedback(article.id, article.user_feedback === 1 ? 0 : 1)}
+                icon={ThumbsUp}
+                label={article.user_feedback === 1 ? 'Retirer « pertinent »  u' : 'Pertinent  u'}
+                active={article.user_feedback === 1}
+                tone={article.user_feedback === 1 ? 'success' : 'default'}
+              />
+              <IconButton
+                onClick={() => submitFeedback(article.id, article.user_feedback === -1 ? 0 : -1)}
+                icon={ThumbsDown}
+                label={article.user_feedback === -1 ? 'Retirer « pas pour moi »  d' : 'Pas pour moi  d'}
+                active={article.user_feedback === -1}
+                tone={article.user_feedback === -1 ? 'danger' : 'default'}
+              />
+            </>
+          )}
+
           <span aria-hidden className="mx-1 hidden h-4 w-px bg-border-subtle sm:block" />
 
           {!isPaper && (
@@ -684,6 +704,39 @@ export function ReaderView({
                 role="menu"
                 className="animate-pop-in absolute right-0 top-full z-30 mt-1.5 w-52 rounded-lg border border-border-default bg-bg-surface p-1 shadow-elevated"
               >
+                {compact && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        submitFeedback(article.id, article.user_feedback === 1 ? 0 : 1)
+                        setShowMoreMenu(false)
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors hover:bg-bg-hover ${
+                        article.user_feedback === 1 ? 'text-accent-green' : 'text-text-secondary hover:text-text-primary'
+                      }`}
+                    >
+                      <ThumbsUp className="h-3.5 w-3.5" />
+                      <span>{article.user_feedback === 1 ? 'Retirer « pertinent »' : 'Pertinent'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        submitFeedback(article.id, article.user_feedback === -1 ? 0 : -1)
+                        setShowMoreMenu(false)
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors hover:bg-bg-hover ${
+                        article.user_feedback === -1 ? 'text-accent-red' : 'text-text-secondary hover:text-text-primary'
+                      }`}
+                    >
+                      <ThumbsDown className="h-3.5 w-3.5" />
+                      <span>{article.user_feedback === -1 ? 'Retirer « pas pour moi »' : 'Pas pour moi'}</span>
+                    </button>
+                    <div aria-hidden className="my-1 h-px bg-border-subtle" />
+                  </>
+                )}
                 {!isPaper && tocItems.length >= 3 && (
                   <button
                     type="button"
@@ -846,6 +899,7 @@ export function ReaderView({
               <AnalysisCard
                 article={article}
                 rescoring={rescoring}
+                showFeedback={compact}
                 onRescore={handleRescore}
                 onFeedback={(value) => submitFeedback(article.id, value)}
               />
@@ -1094,11 +1148,13 @@ function MetaItem({ children, first = false }: { children: React.ReactNode; firs
 function AnalysisCard({
   article,
   rescoring,
+  showFeedback,
   onRescore,
   onFeedback,
 }: {
   article: Article
   rescoring: boolean
+  showFeedback: boolean
   onRescore: () => void
   onFeedback: (value: 1 | -1 | 0) => void
 }) {
@@ -1120,7 +1176,7 @@ function AnalysisCard({
           Synthèse
         </span>
         <div className="flex items-center gap-1">
-          {article.score !== null && (
+          {showFeedback && article.score !== null && (
             <>
               <button
                 type="button"

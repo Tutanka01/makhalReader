@@ -34,6 +34,30 @@ interface ArticlesState {
 const PAGE_SIZE = 50
 const PAPER_CATEGORY = 'Papers'
 
+// Track the latest list fetch so filter changes always supersede in-flight
+// requests and stale responses can never overwrite a newer filter.
+let activeFetchController: AbortController | null = null
+let fetchRequestSeq = 0
+
+function insertArticleOrdered(
+  articles: ArticleListItem[],
+  incoming: ArticleListItem,
+  sort: ArticleFilter['sort'],
+): ArticleListItem[] {
+  if (sort !== 'score') {
+    return [incoming, ...articles]
+  }
+  const incomingRead = Boolean(incoming.read_at)
+  const incomingScore = incoming.score ?? -1
+  const idx = articles.findIndex(existing => {
+    const existingRead = Boolean(existing.read_at)
+    if (incomingRead !== existingRead) return !incomingRead && existingRead
+    return incomingScore >= (existing.score ?? -1)
+  })
+  if (idx === -1) return [...articles, incoming]
+  return [...articles.slice(0, idx), incoming, ...articles.slice(idx)]
+}
+
 /**
  * Fields owned by the scorer. Read state, bookmark and feedback are left out on
  * purpose: the local copy may carry an optimistic mutation newer than the
@@ -115,16 +139,27 @@ export const useArticlesStore = create<ArticlesState>((set, get) => ({
 
   fetchArticles: async (reset = false) => {
     const state = get()
-    if (state.loading) return
+    if (!reset && state.loading) return
+
+    if (reset && activeFetchController) {
+      activeFetchController.abort()
+      activeFetchController = null
+    }
+
+    const seq = ++fetchRequestSeq
+    const controller = new AbortController()
+    activeFetchController = controller
 
     const offset = reset ? 0 : state.offset
     set({ loading: true })
 
     try {
       const qs = buildQueryParams(state.filter, PAGE_SIZE, offset)
-      const resp = await fetch(`/api/articles?${qs}`)
+      const resp = await fetch(`/api/articles?${qs}`, { signal: controller.signal })
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
       const data: ArticleListItem[] = await resp.json()
+
+      if (seq !== fetchRequestSeq) return
 
       set(prev => {
         // Deduplicate on append (score changes between pages can cause overlaps)
@@ -138,8 +173,14 @@ export const useArticlesStore = create<ArticlesState>((set, get) => ({
         }
       })
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return
+      if (seq !== fetchRequestSeq) return
       console.error('Failed to fetch articles:', err)
       set({ loading: false })
+    } finally {
+      if (activeFetchController === controller) {
+        activeFetchController = null
+      }
     }
   },
 
@@ -419,10 +460,13 @@ export const useArticlesStore = create<ArticlesState>((set, get) => ({
       const inSearch = state.searchResults.some(a => a.id === article.id)
       const isSelected = state.selectedArticle?.id === article.id
       if (inList || inSearch || isSelected) {
+        const nextArticles = inList
+          ? state.articles
+              .map(a => a.id === article.id ? { ...a, ...patch } : a)
+              .filter(a => !(state.filter.minScore > 0 && a.id === article.id && a.score !== null && a.score < state.filter.minScore))
+          : state.articles
         return {
-          articles: inList
-            ? state.articles.map(a => a.id === article.id ? { ...a, ...patch } : a)
-            : state.articles,
+          articles: nextArticles,
           searchResults: inSearch
             ? state.searchResults.map(a => a.id === article.id ? { ...a, ...patch } : a)
             : state.searchResults,
@@ -445,7 +489,7 @@ export const useArticlesStore = create<ArticlesState>((set, get) => ({
       // New articles from SSE are always unread — skip only if filtering to read-only
       if (filter.status === 'read') return {}
 
-      return { articles: [article, ...state.articles] }
+      return { articles: insertArticleOrdered(state.articles, article, filter.sort) }
     })
   },
 

@@ -95,6 +95,71 @@ describe('upsertArticle', () => {
     useArticlesStore.getState().upsertArticle(item({ id: 3, score: 6, scoring_status: 'done' }))
     expect(useArticlesStore.getState().articles).toEqual([])
   })
+
+  it('inserts unseen articles in score order when sorting by score', () => {
+    useArticlesStore.setState({
+      articles: [
+        item({ id: 1, score: 8.5, scoring_status: 'done' }),
+        item({ id: 2, score: 4.0, scoring_status: 'done' }),
+      ],
+      filter: { ...initial.filter, sort: 'score' },
+    })
+    useArticlesStore.getState().upsertArticle(item({ id: 3, score: 2.0, scoring_status: 'done' }))
+    useArticlesStore.getState().upsertArticle(item({ id: 4, score: 6.5, scoring_status: 'done' }))
+    expect(useArticlesStore.getState().articles.map(a => a.id)).toEqual([1, 4, 2, 3])
+  })
+
+  it('removes an article from the list if its rescored value drops below minScore', () => {
+    useArticlesStore.setState({
+      articles: [item({ id: 1, score: 8.2, scoring_status: 'done' })],
+      filter: { ...initial.filter, minScore: 8 },
+    })
+    useArticlesStore.getState().upsertArticle(item({ id: 1, score: 3.5, scoring_status: 'done' }))
+    expect(useArticlesStore.getState().articles).toEqual([])
+  })
+})
+
+describe('setFilter and fetchArticles race safety', () => {
+  it('supersedes an in-flight fetch when setFilter is called and ignores stale responses', async () => {
+    let resolveFirst!: (value: unknown) => void
+    const firstPromise = new Promise(resolve => { resolveFirst = resolve })
+    const calls: string[] = []
+
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      calls.push(url)
+      if (calls.length === 1) return firstPromise
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => [item({ id: 10, score: 8.7, scoring_status: 'done' })],
+      })
+    }))
+
+    // Start initial unfiltered fetch (stays in flight)
+    const initialFetch = useArticlesStore.getState().fetchArticles(true)
+    expect(useArticlesStore.getState().loading).toBe(true)
+
+    // User immediately selects "Signal fort" (minScore: 8) while loading is true
+    useArticlesStore.getState().setFilter({ minScore: 8, lens: 'all', sort: 'score' })
+
+    // Wait for the second (filtered) fetch to resolve
+    await vi.waitFor(() => {
+      expect(useArticlesStore.getState().articles.map(a => a.id)).toEqual([10])
+    })
+
+    // Now the stale first response resolves — it must NOT overwrite the filtered list
+    resolveFirst({
+      ok: true,
+      status: 200,
+      json: async () => [item({ id: 99, score: 2.0, scoring_status: 'done' })],
+    })
+    await initialFetch
+
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toContain('min_score=8')
+    expect(useArticlesStore.getState().articles.map(a => a.id)).toEqual([10])
+    expect(useArticlesStore.getState().loading).toBe(false)
+  })
 })
 
 describe('scoring helpers', () => {

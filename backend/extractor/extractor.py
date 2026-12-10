@@ -118,6 +118,8 @@ ARXIV_ABS_RE = re.compile(
 )
 SUBSTACK_HOST_RE = re.compile(r"(^|\.)substack\.com$", re.I)
 REDDIT_HOST_RE = re.compile(r"(^|\.)reddit\.com$", re.I)
+HN_HOST_RE = re.compile(r"^news\.ycombinator\.com$", re.I)
+HN_ITEM_ID_RE = re.compile(r"(?:^|[?&])id=(\d+)(?:&|$)")
 GITHUB_RELEASE_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/releases/tag/([^/?#]+)", re.I)
 REDDIT_MEDIA_HOSTS = frozenset({"i.redd.it", "v.redd.it", "preview.redd.it", "i.imgur.com"})
 
@@ -204,6 +206,7 @@ class ExtractRequest(BaseModel):
     rss_content: str = (
         ""  # full content:encoded HTML from the feed (often complete article)
     )
+    discussion_url: Optional[str] = None
 
 
 class ExtractResponse(BaseModel):
@@ -715,6 +718,217 @@ async def extract_reddit_from_json(client: httpx.AsyncClient, req: ExtractReques
     }
 
 
+def extract_hn_item_id(url: Optional[str]) -> Optional[str]:
+    """Return the numeric Hacker News item ID for news.ycombinator.com/item?id=... URLs."""
+    if not url:
+        return None
+    try:
+        parsed = urlparse(url.strip())
+        host = (parsed.netloc or "").lower()
+        if not HN_HOST_RE.match(host):
+            return None
+        if parsed.path.rstrip("/") != "/item":
+            return None
+        match = HN_ITEM_ID_RE.search(parsed.query or "")
+        return match.group(1) if match else None
+    except Exception:
+        return None
+
+
+def is_hackernews_url(url: str) -> bool:
+    return extract_hn_item_id(url) is not None
+
+
+async def fetch_hn_item(client: httpx.AsyncClient, item_id: str) -> dict:
+    """Fetch a Hacker News story + comment tree via the public Algolia HN API."""
+    try:
+        resp = await client.get(
+            f"https://hn.algolia.com/api/v1/items/{item_id}",
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            follow_redirects=True,
+            timeout=10.0,
+        )
+        if resp.status_code != 200:
+            return {}
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _count_hn_comments(children: object) -> int:
+    if not isinstance(children, list):
+        return 0
+    total = 0
+    for child in children:
+        if not isinstance(child, dict):
+            continue
+        if (child.get("text") or "").strip():
+            total += 1
+        total += _count_hn_comments(child.get("children"))
+    return total
+
+
+def _collect_hn_top_comments(item: dict, limit: int = 4) -> List[dict]:
+    """Select top-level substantive HN comments preserving HN ranking order."""
+    out: List[dict] = []
+    children = item.get("children")
+    if not isinstance(children, list):
+        return out
+    for child in children:
+        if not isinstance(child, dict):
+            continue
+        raw_text = child.get("text") or ""
+        clean = strip_html(raw_text).strip()
+        if len(clean) < 40:
+            continue
+        if clean.lower() in {"[deleted]", "[dead]", "[flagged]"}:
+            continue
+        out.append(
+            {
+                "author": child.get("author") or "anon",
+                "text": clean[:600] + ("…" if len(clean) > 600 else ""),
+                "points": child.get("points"),
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+def build_hn_discussion_block(
+    item: dict,
+    discussion_url: str,
+    comment_limit: int = 4,
+) -> Tuple[str, str]:
+    """Format Hacker News points, comment count and top comments as HTML + plain text."""
+    points = item.get("points")
+    comment_count = _count_hn_comments(item.get("children"))
+    top_comments = _collect_hn_top_comments(item, limit=comment_limit)
+    if points is None and comment_count == 0 and not top_comments:
+        return "", ""
+
+    meta_parts: List[str] = []
+    if points is not None:
+        meta_parts.append(f"{points} pts")
+    meta_parts.append(f"{comment_count} commentaires")
+    meta_str = " · ".join(meta_parts)
+
+    items_html = "".join(
+        f'<li><strong>{html_lib.escape(c["author"])}</strong> : {html_lib.escape(c["text"])}</li>'
+        for c in top_comments
+    )
+    list_html = f"<ul>{items_html}</ul>" if items_html else ""
+    comment_html = (
+        f'<aside class="hn-discussion">'
+        f"<p><strong>Discussion Hacker News</strong> ({html_lib.escape(meta_str)}) — "
+        f'<a href="{html_lib.escape(discussion_url)}" target="_blank" rel="noopener noreferrer">Ouvrir le thread HN</a></p>'
+        f"{list_html}</aside>"
+    )
+
+    text_lines = [f"\n\nHacker News discussion ({meta_str}, {discussion_url}):"]
+    for c in top_comments:
+        text_lines.append(f"- {c['author']}: {c['text']}")
+    comment_text = "\n".join(text_lines)
+    return comment_html, comment_text
+
+
+async def extract_hackernews_item(client: httpx.AsyncClient, req: ExtractRequest) -> dict:
+    """
+    Extract a direct Hacker News item URL (Ask HN / Show HN / Tell HN / saved HN link).
+    If the item links to an external article without long self-text, extract the external
+    article and append HN points & top comments; otherwise render the HN thread cleanly.
+    """
+    item_id = extract_hn_item_id(req.url)
+    if not item_id:
+        return {}
+    item = await fetch_hn_item(client, item_id)
+    if not item:
+        return {}
+
+    discussion_url = f"https://news.ycombinator.com/item?id={item_id}"
+    title = (item.get("title") or req.rss_title or "").strip()
+    author = item.get("author") or None
+    points = item.get("points")
+    comment_count = _count_hn_comments(item.get("children"))
+    self_text = strip_html(item.get("text") or "").strip()
+    outbound_url = (item.get("url") or "").strip()
+    is_external = (
+        outbound_url.startswith(("http://", "https://"))
+        and not is_hackernews_url(outbound_url)
+    )
+
+    if is_external and len(self_text) < 200:
+        ext_html = await fetch_url(client, outbound_url)
+        if ext_html:
+            ext = best_extraction(ext_html, outbound_url)
+            ext_text = ext.get("text") or ""
+            if len(ext_text) >= MIN_CONTENT_LENGTH:
+                images = extract_images_from_html(ext_html, outbound_url)
+                og_image = extract_og_image(ext_html, outbound_url)
+                if og_image:
+                    images = [og_image] + [u for u in images if u != og_image]
+                hn_html, hn_text = build_hn_discussion_block(item, discussion_url)
+                return {
+                    "title": ext.get("title") or title or None,
+                    "text": ext_text + hn_text,
+                    "author": ext.get("author") or author,
+                    "raw_html": (ext.get("raw_html") or "") + hn_html,
+                    "images": images[:10],
+                    "discussion_url": discussion_url,
+                }
+
+    top_comments = _collect_hn_top_comments(item, limit=6)
+    meta_parts = []
+    if author:
+        meta_parts.append(f"par {author}")
+    if points is not None:
+        meta_parts.append(f"{points} pts")
+    meta_parts.append(f"{comment_count} commentaires")
+
+    lines = [
+        f"Hacker News ({' · '.join(meta_parts)})",
+        f"Titre : {title}" if title else "",
+        f"Lien externe : {outbound_url}" if is_external else "",
+        f"Thread HN : {discussion_url}",
+    ]
+    if self_text:
+        lines.append(self_text[:4000])
+    if top_comments:
+        lines.append("Top commentaires HN :\n" + "\n".join(f"- {c['author']}: {c['text']}" for c in top_comments))
+
+    text = "\n\n".join(line for line in lines if line)
+    if len(text) < 60:
+        return {}
+
+    html_parts: List[str] = [
+        f"<p><strong>Hacker News</strong> ({html_lib.escape(' · '.join(meta_parts))}) — "
+        f'<a href="{html_lib.escape(discussion_url)}" target="_blank" rel="noopener noreferrer">Ouvrir sur HN</a></p>'
+    ]
+    if is_external:
+        html_parts.append(
+            f'<p>Lien : <a href="{html_lib.escape(outbound_url)}" target="_blank" rel="noopener noreferrer">{html_lib.escape(outbound_url)}</a></p>'
+        )
+    if self_text:
+        html_parts.append(text_to_html(self_text[:4000]))
+    if top_comments:
+        items_html = "".join(
+            f'<li><strong>{html_lib.escape(c["author"])}</strong> : {html_lib.escape(c["text"])}</li>'
+            for c in top_comments
+        )
+        html_parts.append(
+            f'<aside class="hn-discussion"><p><strong>Top commentaires de la communauté</strong></p><ul>{items_html}</ul></aside>'
+        )
+
+    return {
+        "title": title or None,
+        "text": text,
+        "author": author,
+        "raw_html": "\n".join(html_parts),
+        "discussion_url": discussion_url,
+    }
+
+
 def extract_substack_body_html(html: str) -> Optional[str]:
     """
     Substack pages often embed full article HTML in JS payload as "body_html".
@@ -1055,6 +1269,27 @@ async def extract(req: ExtractRequest) -> ExtractResponse:
                     discussion_url=reddit_data.get("discussion_url") or req.url,
                 )
 
+        # ── Strategy 0c: Direct Hacker News item extraction ──────────────
+        if is_hackernews_url(req.url):
+            hn_data = await extract_hackernews_item(client, req)
+            if hn_data.get("text"):
+                content_text = hn_data["text"]
+                content_html = sanitize_article_html(hn_data["raw_html"], req.url)
+                extracted_title = hn_data.get("title")
+                author = hn_data.get("author")
+                final_title = resolve_title(extracted_title, req.rss_title, content_text)
+                return ExtractResponse(
+                    title=final_title,
+                    content_html=content_html,
+                    content_text=content_text,
+                    images=hn_data.get("images", [])[:10],
+                    author=author,
+                    read_time_minutes=estimate_read_time(content_text or ""),
+                    extraction_failed=len(content_text or "") < MIN_CONTENT_LENGTH,
+                    canonical_url=None,
+                    discussion_url=hn_data.get("discussion_url") or req.url,
+                )
+
         # ── Strategy 1: direct fetch ──────────────────────────────────────
         html = await fetch_url(client, req.url)
         if html:
@@ -1157,6 +1392,18 @@ async def extract(req: ExtractRequest) -> ExtractResponse:
             content_html = text_to_html(clean_summary) if clean_summary else None
             extraction_failed = True
 
+        # ── Optional HN community enrichment when linked from Hacker News ─
+        resolved_discussion_url = req.discussion_url
+        hn_discussion_id = extract_hn_item_id(resolved_discussion_url)
+        if hn_discussion_id and resolved_discussion_url:
+            hn_item = await fetch_hn_item(client, hn_discussion_id)
+            if hn_item:
+                hn_html, hn_text = build_hn_discussion_block(hn_item, resolved_discussion_url)
+                if hn_html:
+                    content_html = (content_html or "") + hn_html
+                if hn_text:
+                    content_text = (content_text or "") + hn_text
+
         final_title = resolve_title(extracted_title, req.rss_title, content_text)
         content_html = (
             sanitize_article_html(content_html, req.url) if content_html else None
@@ -1171,6 +1418,7 @@ async def extract(req: ExtractRequest) -> ExtractResponse:
             read_time_minutes=estimate_read_time(content_text or ""),
             extraction_failed=extraction_failed,
             canonical_url=canonical_url,
+            discussion_url=resolved_discussion_url,
         )
 
 

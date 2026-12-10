@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 _HIGHLIGHT_COLORS = {"yellow", "green", "blue", "purple"}
 
@@ -382,6 +382,7 @@ class StarterFeedItem(BaseModel):
     url: str
     name: str
     category: str
+    note: Optional[str] = None
 
 
 class StarterFeedPackOut(BaseModel):
@@ -389,6 +390,41 @@ class StarterFeedPackOut(BaseModel):
     label: str
     description: str
     feeds: List[StarterFeedItem]
+
+
+class ApplyStarterPacksRequest(BaseModel):
+    domains: List[str] = Field(default_factory=list)
+    feed_urls: List[str] = Field(default_factory=list)
+
+    @field_validator("domains")
+    @classmethod
+    def clean_domains(cls, v: Any) -> List[str]:
+        if not isinstance(v, list):
+            return []
+        out: List[str] = []
+        for x in v[:16]:
+            d = str(x).strip().lower()[:60]
+            if d and d not in out:
+                out.append(d)
+        return out
+
+    @field_validator("feed_urls")
+    @classmethod
+    def clean_feed_urls(cls, v: Any) -> List[str]:
+        if not isinstance(v, list):
+            return []
+        out: List[str] = []
+        for x in v[:100]:
+            u = str(x).strip()
+            if u and u not in out:
+                out.append(u)
+        return out
+
+
+class ApplyStarterPacksOut(BaseModel):
+    added: int = 0
+    reactivated: int = 0
+    skipped: int = 0
 
 
 class OnboardingCompleteOut(BaseModel):

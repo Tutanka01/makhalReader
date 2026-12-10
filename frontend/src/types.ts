@@ -130,6 +130,7 @@ export interface StarterFeedItem {
   url: string
   name: string
   category: string
+  note?: string | null
 }
 
 export interface StarterFeedPack {

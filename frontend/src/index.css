@@ -357,8 +357,9 @@ html[data-theme='light'] .hl-type { color: #7e22ce; }
 .hl-add  { color: var(--color-accent-green); display: block; background: rgb(var(--c-accent-green) / 0.10); }
 .hl-del  { color: var(--color-accent-red); display: block; background: rgb(var(--c-accent-red) / 0.10); }
 
-/* Embedded Reddit discussion block appended to external link-posts */
-.reader-content .reddit-discussion {
+/* Embedded Reddit & Hacker News discussion blocks appended to link-posts */
+.reader-content .reddit-discussion,
+.reader-content .hn-discussion {
   margin-top: 2.2em;
   padding: 1em 1.2em;
   border-radius: 0.65rem;
@@ -366,6 +367,21 @@ html[data-theme='light'] .hl-type { color: #7e22ce; }
   background: var(--color-bg-surface);
   font-family: 'Inter', system-ui, sans-serif;
   font-size: 0.88em;
+}
+.reader-content .hn-discussion ul,
+.reader-content .reddit-discussion ul {
+  margin-top: 0.65em;
+  margin-bottom: 0;
+  padding-left: 1.15em;
+}
+.reader-content .hn-discussion li,
+.reader-content .reddit-discussion li {
+  margin-bottom: 0.55em;
+  line-height: 1.55;
+}
+.reader-content .hn-discussion li:last-child,
+.reader-content .reddit-discussion li:last-child {
+  margin-bottom: 0;
 }
 .reader-content img {
   cursor: zoom-in;

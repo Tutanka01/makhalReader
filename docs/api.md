@@ -71,6 +71,7 @@ Valeurs : `1` pour positif, `-1` pour negatif, `0` pour retirer le feedback.
 | `PUT` | `/api/feeds/{feed_id}` | Modifie nom, categorie ou etat actif d'un feed |
 | `DELETE` | `/api/feeds/{feed_id}` | Desactive un feed |
 | `POST` | `/api/feeds/opml` | Importe des feeds depuis OPML |
+| `POST` | `/api/feeds/starter-packs` | Ajoute ou reactive des packs curates (`domains`) ou des sources ciblees (`feed_urls`) du catalogue sans supprimer les flux existants |
 
 ## Profil de scoring, Onboarding & Briefing
 
@@ -211,6 +212,11 @@ Contrat `extractor /extract` :
   rendu seulement par les composants prevus pour cela.
 - `extraction_failed=true` indique un fallback faible, pas une erreur HTTP du
   endpoint.
+- `discussion_url` (optionnel en entree) : si l'URL ou `discussion_url` pointe
+  vers un thread Hacker News (`news.ycombinator.com/item?id=...`), l'extracteur
+  recupere les points, le nombre de commentaires et les top commentaires via
+  l'API HN Algolia et les ajoute en `<aside class="hn-discussion">` ainsi que
+  dans `content_text`.
 
 Contrat health/version :
 

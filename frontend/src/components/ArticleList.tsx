@@ -63,7 +63,7 @@ export function ArticleList({ feeds, onSelect, selectedId }: ArticleListProps) {
     clearSearch()
   }, [clearSearch])
 
-  // Debounced backend search
+  // Debounced backend search (re-runs if active filters change while searching)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     if (searchTimer.current) clearTimeout(searchTimer.current)
@@ -73,7 +73,7 @@ export function ArticleList({ feeds, onSelect, selectedId }: ArticleListProps) {
     }
     searchTimer.current = setTimeout(() => searchArticles(searchQuery.trim()), 300)
     return () => { if (searchTimer.current) clearTimeout(searchTimer.current) }
-  }, [searchQuery])
+  }, [searchQuery, filter.category, filter.bookmarked, filter.minScore, filter.lens, clearSearch, searchArticles])
 
   // `/` key opens search (when not in an input)
   useEffect(() => {
@@ -137,7 +137,8 @@ export function ArticleList({ feeds, onSelect, selectedId }: ArticleListProps) {
   const activeLens = LENS_FILTERS.find(lens => lens.key === filter.lens) || LENS_FILTERS[0]
   const activeMission = missionFromFilter(filter)
   const selectMission = (mission: MissionKey) => {
-    setFilter(filterForMission(mission))
+    if (searchQuery) closeSearch()
+    setFilter({ ...filterForMission(mission), tag: null, feedId: null })
   }
 
   const isSearchActive = Boolean(searchQuery.trim())

@@ -248,6 +248,47 @@ def test_scoring_profile_feed_roi_batch_read_rescore_and_highlights_hub():
     assert rs.status_code == 200
     assert rs.json()["status"] == "queued"
 
+    # Curated SRE/Cloud/Infra, Cyber & Hacker News starter packs + 1-click install endpoint
+    packs_by_domain = {p["domain"]: p for p in packs.json()}
+    infra_urls = [f["url"] for f in packs_by_domain["cloud-infra"]["feeds"]]
+    sec_urls = [f["url"] for f in packs_by_domain["security"]["feeds"]]
+    assert len(infra_urls) == len(set(infra_urls))
+    assert len(sec_urls) == len(set(sec_urls))
+    assert "https://charity.wtf/feed/" in infra_urls
+    assert "https://brooker.co.za/blog/rss.xml" in infra_urls
+    assert any(u.startswith("https://hnrss.org/") for u in infra_urls)
+    assert "https://words.filippo.io/rss/" in sec_urls
+    assert "https://securitylabs.datadoghq.com/rss/feed.xml" in sec_urls
+    assert any(u.startswith("https://hnrss.org/") for u in sec_urls)
+
+    # Install single catalog feed, then full pack (idempotent skip on already-added)
+    one = client.post(
+        "/api/feeds/starter-packs",
+        json={"feed_urls": ["https://charity.wtf/feed/"]},
+    )
+    assert one.status_code == 200
+    assert one.json() == {"added": 1, "reactivated": 0, "skipped": 0}
+
+    full = client.post(
+        "/api/feeds/starter-packs",
+        json={"domains": ["cloud-infra"]},
+    )
+    assert full.status_code == 200
+    full_body = full.json()
+    assert full_body["added"] == len(infra_urls) - 1
+    assert full_body["skipped"] == 1
+
+    # Re-applying the same pack skips everything
+    again = client.post("/api/feeds/starter-packs", json={"domains": ["cloud-infra"]})
+    assert again.status_code == 200
+    assert again.json()["added"] == 0
+    assert again.json()["skipped"] == len(infra_urls)
+
+    # Reject empty/invalid pack request
+    bad = client.post("/api/feeds/starter-packs", json={"domains": ["does-not-exist"]})
+    assert bad.status_code == 400
+
+
     # Ask context keeps head + tail on long articles
     long_art = Article(title="Long", content_text=("A" * 20000) + ("Z" * 10000))
     ctx = api_main._build_ask_context(long_art, max_chars=24000)

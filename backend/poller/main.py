@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import time
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
@@ -135,15 +136,19 @@ async def extract_article(
     rss_title: str,
     rss_summary: str,
     rss_content: str = "",
+    discussion_url: str | None = None,
 ) -> dict:
+    payload = {
+        "url": url,
+        "rss_title": rss_title,
+        "rss_summary": rss_summary,
+        "rss_content": rss_content,
+    }
+    if discussion_url:
+        payload["discussion_url"] = discussion_url
     resp = await client.post(
         f"{EXTRACTOR_BASE}/extract",
-        json={
-            "url": url,
-            "rss_title": rss_title,
-            "rss_summary": rss_summary,
-            "rss_content": rss_content,
-        },
+        json=payload,
         timeout=60,
     )
     resp.raise_for_status()
@@ -452,6 +457,9 @@ FEED_FETCH_HEADERS = {
 }
 
 
+_HN_DISCUSSION_RE = re.compile(r"https?://news\.ycombinator\.com/item\?id=\d+", re.I)
+
+
 def extract_entry_discussion_url(entry, article_url: str) -> str | None:
     """Capture HN / Lobsters / community comment thread URL from RSS entry."""
     comments = getattr(entry, "comments", None)
@@ -459,6 +467,13 @@ def extract_entry_discussion_url(entry, article_url: str) -> str | None:
         comments = comments.strip()
         if comments.startswith(("http://", "https://")) and normalize_url(comments) != article_url:
             return comments
+    summary = getattr(entry, "summary", None)
+    if isinstance(summary, str) and "news.ycombinator.com/item?id=" in summary:
+        match = _HN_DISCUSSION_RE.search(summary)
+        if match:
+            candidate = match.group(0)
+            if normalize_url(candidate) != article_url:
+                return candidate
     return None
 
 
@@ -585,9 +600,18 @@ async def process_feed(client: httpx.AsyncClient, feed: dict):
         published_dt = parse_published_dt(entry)
         published_at = published_dt.isoformat() if published_dt else None
 
+        entry_discussion_url = extract_entry_discussion_url(entry, article_url)
+
         log.info("Extracting article", url=article_url)
         try:
-            extracted = await extract_article(client, article_url, rss_title, rss_summary, rss_content)
+            extracted = await extract_article(
+                client,
+                article_url,
+                rss_title,
+                rss_summary,
+                rss_content,
+                discussion_url=entry_discussion_url,
+            )
         except Exception as e:
             log.error("Extraction failed", url=article_url, error=str(e))
             extracted = {
@@ -616,7 +640,7 @@ async def process_feed(client: httpx.AsyncClient, feed: dict):
                 log.info("Using canonical URL", original=article_url, canonical=storage_url)
                 article_url = storage_url
 
-        discussion_url = extracted.get("discussion_url") or extract_entry_discussion_url(entry, article_url)
+        discussion_url = extracted.get("discussion_url") or entry_discussion_url
 
         payload = {
             "feed_id": feed_id,
