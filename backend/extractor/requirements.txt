@@ -1,5 +1,5 @@
-fastapi==0.165.0
-uvicorn[standard]==0.55.0
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
 httpx==0.29.0
 trafilatura==1.12.2
 readability-lxml==0.9
