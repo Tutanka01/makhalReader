@@ -70,7 +70,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: nginx:1.30.5-alpine3.24
+          image: nginx:1.30.8-alpine3.24
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
