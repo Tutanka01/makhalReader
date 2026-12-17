@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Debian bookworm is pinned explicitly: the floating -slim tag now resolves to trixie.
-FROM python:3.12.15-slim-bookworm
+FROM python:3.12.16-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1
 
